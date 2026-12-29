@@ -18,6 +18,8 @@ To keep the command on your path, add the flake to your Nix profile.
 nix profile add github:x-ryoppippi/wt
 ```
 
+For [installation without flakes](CONTRIBUTING.md#using-the-package-definition), use `pkgs.callPackage ./package.nix { }` from this checkout.
+
 Run `wt` directly. The package leaves `git worktree` and any existing `git wt` installation untouched.
 
 ## Everyday use

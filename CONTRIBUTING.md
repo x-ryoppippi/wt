@@ -15,13 +15,13 @@ Entering the development shell installs repository-local Git hooks through [repo
 
 ## Using the package definition
 
-The flake builds the CLI from [package.nix](package.nix). To use the same derivation in another Nix project, pass the Lyren compiler from the pinned input.
+With an existing nixpkgs package set, build `wt` from the root of this checkout without enabling flakes.
 
 ```nix
-pkgs.callPackage ./package.nix {
-  lyren = inputs.lyren.packages.${pkgs.stdenv.buildPlatform.system}.lyren;
-}
+pkgs.callPackage ./package.nix { }
 ```
+
+[package.nix](package.nix) reads the Lyren archive URL and hash from [flake.lock](flake.lock) and calls Lyren’s own `package.nix` with your nixpkgs. The flake supplies the source directly, so input overrides also apply to the development shell and formatter. To reuse a compiler you already have, pass `{ lyren = myCompiler; }` as the second argument.
 
 ## Checks
 
