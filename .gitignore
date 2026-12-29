@@ -1,0 +1,7 @@
+/.work/
+/.wt/
+/result
+/result-*
+/.direnv/
+/.ruff_cache/
+__pycache__/

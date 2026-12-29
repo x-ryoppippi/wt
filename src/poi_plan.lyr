@@ -1,0 +1,150 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, diverge, fail),
+  result.(ok, err),
+  failure.(oom),
+  mem.(alloc, ref),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, list, text)
+let env.(branches, inventory, output, poi_tree, pr)
+let env.git.(same, require)
+let env.inventory.(repository)
+let env.poi_options.(settings)
+
+let decision := (
+  branch   : branches.branch,
+  proof    : pr.proof,
+  checkout : poi_tree.checkout,
+)
+
+let inspect :
+  ref settings -> ref branches.branch -> ref poi_tree.checkout ->
+    pr.proof / async, process, io, alloc, fail oom, fail string :=
+  | _ _ checkout when ¬(same checkout.blocked "") -> pr.keep "${checkout.blocked}"
+  | q b _ -> (
+    let proof := pr.lookup q b;
+    match b.active ∧ same proof.reason "closed" with
+      | true  -> pr.keep "closed-checkout"
+      | false -> proof
+  )
+
+let review :
+  ref repository -> ref settings -> branches.branch ->
+    decision / async, process, io, fs.read, alloc, fail oom, diverge, fail string :=
+  | _ _ b when ¬(same b.blocked "") -> (
+    let proof := pr.keep "${b.blocked}";
+    decision (branch := b, proof := proof, checkout := poi_tree.checkout ())
+  )
+  | repo q b -> (
+    let checkout := poi_tree.inspect repo b q.worktrees;
+    let proof    := inspect q b checkout;
+    decision (branch := b, proof := proof, checkout := checkout)
+  )
+
+let refresh :
+  ref repository -> ref settings -> ref decision ->
+    repository / async, process, io, alloc, fail oom, fail string :=
+  | repo q item -> (
+    pr.confirm q item.branch item.proof;
+    inventory.refresh repo
+  )
+
+let delete_branch :
+  ref repository -> ref settings -> ref decision ->
+    () / async, process, io, fs.read, alloc, fail oom, fail string :=
+  | repo q item -> (
+    let fresh := refresh repo q item;
+    let b     := branches.current fresh item.branch;
+    branches.remove fresh b
+  )
+
+let apply :
+  ref repository -> ref settings -> ref decision ->
+    () / async, process, io, fs.read, alloc, fail oom, diverge, fail string :=
+  | repo q item when ¬item.branch.active -> delete_branch repo q item
+  | repo q item -> (
+    require (
+      q.worktrees ∧ same item.proof.reason "merged"
+    ) "A merged checkout requires --worktrees.";
+    let before := refresh repo q item;
+    let b      := branches.current before item.branch;
+    poi_tree.remove before b item.checkout;
+    finish repo q item
+  )
+
+let finish :
+  ref repository -> ref settings -> ref decision ->
+    () / async, process, io, fs.read, alloc, fail oom, fail string :=
+  | repo q item -> (
+    let remaining := with attempt string
+      delete_branch repo q item;
+    match remaining with
+      | ok _    -> ()
+      | err why ->
+        fail
+          "Removed the worktree for ${item.branch.name}. Branch deletion stopped. ${why}"
+  )
+
+let record :
+  ref repository -> ref settings -> string -> ref decision ->
+    string / async, process, io, fs.read, alloc, fail oom, diverge, fail string :=
+  | _ _ done item when ¬item.proof.eligible -> done
+  | repo q done item -> (
+    let result := with attempt string
+      apply repo q item;
+    match result with
+      | ok _    -> "${done}Deleted local branch ${item.branch.name}.\n"
+      | err why -> fail "${done}${why}"
+  )
+
+let machine : bool -> ref decision -> string / alloc, fail oom :=
+  | apply item -> (
+    let b :=
+      "\"branch\":${output.quote item.branch.name},\"head\":${output.quote item.branch.head}";
+    let reasons := text.parts " " (string.view item.proof.reason)
+      |> list.map (| (word : string) -> output.quote word);
+    let pr :=
+      "\"pullRequest\":${output.quote item.proof.label},\"reasons\":[${text.join "," reasons}]";
+    let tree := match same item.checkout.root "" with
+      | true  -> "null"
+      | false -> output.quote item.checkout.root;
+    let status :=
+      "\"eligible\":${output.flag item.proof.eligible},\"deleted\":${output.flag (apply ∧ item.proof.eligible)}";
+    "{${b},${pr},\"worktree\":${tree},${status}}"
+  )
+
+let row : ref settings -> ref decision -> string / alloc, fail oom :=
+  | q item when q.json -> machine q.apply item
+  | q item -> (
+    let action := match item.proof.eligible with
+      | false             -> "keep     "
+      | true when q.apply -> "deleted  "
+      | true              -> "candidate";
+    let pull := match same item.proof.label "" with
+      | true  -> ""
+      | false -> "  ${item.proof.label}";
+    let tree := match same item.checkout.root "" with
+      | true  -> ""
+      | false -> "  ${output.quote item.checkout.root}";
+    "${action}  ${item.branch.name}  ${item.proof.reason}${pull}${tree}"
+  )
+
+let {pub} run :
+  ref repository -> ref settings ->
+    () / async, process, io, fs.read, alloc, fail oom, diverge, fail string :=
+  | repo q -> (
+    let decisions := branches.load repo |> list.map (review repo q);
+    match q.apply with
+      | true  -> (
+        let _ := list.look (record repo q) "" decisions;
+        ()
+      )
+      | false -> ();
+    let body := list.look (
+      | (before : string) (item : ref decision) ->
+        output.append q.json before (row q item)
+    ) "" decisions;
+    output.rows q.json body
+  )

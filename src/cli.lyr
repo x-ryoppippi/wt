@@ -1,0 +1,206 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  mem.(mut, ref),
+  text.(str, string),
+)
+let env.std.(list.(cons, list, nil), text)
+let env.git.(require, same)
+
+let {pub} action := (
+  | listing
+  | current
+  | path
+  | visit
+  | add
+  | clone_ignored
+  | manage
+  | unmanage
+  | protect
+  | unprotect
+  | plan
+  | remove
+  | help
+  | version
+)
+
+let {pub} request := (
+  action        : action := listing,
+  target        : string := "",
+  directory     : string := "",
+  start         : string := "",
+  branch        : string := "",
+  basedir       : string := "",
+  into          : string := "main",
+  relative      : bool   := false,
+  json          : bool   := false,
+  apply         : bool   := false,
+  dry_run       : bool   := false,
+  named         : bool   := false,
+  explicit_base : bool   := false,
+)
+
+let {pub} parse : list string -> request / fail string :=
+  | words -> validate (options words (request ()))
+
+let options : list string -> request -> request / fail string :=
+  | nil q -> q
+  | (cons (word, rest)) input -> (
+    let q := mut input;
+    require (¬(same word "")) "Empty arguments are not supported.";
+    match string.view word with
+      | "--json"     -> (
+        q.json := true;
+        options rest q
+      )
+      | "--relative" -> (
+        q.relative := true;
+        options rest q
+      )
+      | "--nocd"     -> options rest q
+      | "--apply"    -> (
+        q.apply := true;
+        options rest q
+      )
+      | "--dry-run"  -> (
+        q.dry_run := true;
+        options rest q
+      )
+      | "--basedir"  -> (
+        match rest with
+          | cons (value, more) -> (
+            let empty := same value "";
+            require (same q.basedir "" ∧ ¬empty) "Supply one base directory.";
+            q.basedir := value;
+            options more q
+          )
+          | nil -> fail "Missing base directory."
+      )
+      | "--into"     -> (
+        match rest with
+          | cons (value, more) -> (
+            let empty := same value "";
+            require (¬q.explicit_base ∧ ¬empty) "Supply one merge base.";
+            q.into := value;
+            q.explicit_base := true;
+            options more q
+          )
+          | nil -> fail "Missing merge base."
+      )
+      | "-b"       -> branch_option rest q
+      | "--branch" -> branch_option rest q
+      | _          -> options rest (positional q word)
+  )
+
+let branch_option : list string -> request -> request / fail string :=
+  | nil _ -> fail "Missing branch name."
+  | (cons (value, rest)) input -> (
+    let q := mut input;
+    require (same q.branch "" ∧ ¬(same value "")) "Supply one branch name.";
+    q.branch := value;
+    options rest q
+  )
+
+let positional : request -> string -> request / fail string :=
+  | input word -> (
+    let q := mut input;
+    match q.named with
+      | false -> (
+        q.named := true;
+        let kind := command (string.view word);
+        (
+          match kind with
+            | visit -> (
+              q.target := word;
+            )
+            | _     -> ()
+        );
+        q.action := kind;
+      )
+      | true  -> (
+        let flag := text.starts "-" (string.view word);
+        require (¬flag) "Unknown option. See --help.";
+        match same q.target "" with
+          | true  -> (
+            q.target := word;
+          )
+          | false -> (
+            match q.action with
+              | clone_ignored -> (
+                require (same q.directory "") "Supply one directory.";
+                q.directory := word;
+              )
+              | _ -> (
+                require (same q.start "") "Too many arguments.";
+                q.start := word;
+              )
+          )
+      );
+    q
+  )
+
+let command : str -> action / fail string :=
+  | "poi"  ->
+    fail "Put poi before its options. Use path poi to visit a branch named poi."
+  | "help" -> help
+  | "list" -> listing
+  | "ls"   -> listing
+  | "current"       -> current
+  | "path"          -> path
+  | "add"           -> add
+  | "new"           -> add
+  | "clone-ignored" -> clone_ignored
+  | "manage"        -> manage
+  | "unmanage"      -> unmanage
+  | "protect"       -> protect
+  | "unprotect"     -> unprotect
+  | "plan"          -> plan
+  | "tidy"          -> plan
+  | "remove"        -> remove
+  | "-d"            -> remove
+  | "--delete"      -> remove
+  | "-h"            -> help
+  | "--help"        -> help
+  | "-v"            -> version
+  | "--version"     -> version
+  | word when text.starts "-" word -> fail "Unknown option. See --help."
+  | _                              -> visit
+
+let validate : request -> request / fail string :=
+  | q -> (
+    let has_target := ¬(same q.target "");
+    let adding     := match q.action with
+      | visit -> true
+      | add   -> true
+      | _     -> false;
+    let cleaning := match q.action with
+      | plan   -> true
+      | remove -> true
+      | _      -> false;
+    let applying := match q.action with
+      | remove -> q.apply
+      | _      -> false;
+    require (
+      ¬q.apply ∨ (applying ∧ ¬q.dry_run)
+    ) "Only remove TARGET accepts --apply. Never combine it with --dry-run.";
+    require (
+      cleaning ∨ ¬(q.dry_run ∨ q.explicit_base)
+    ) "Use --dry-run or --into with plan or remove.";
+    require (
+      adding ∨ (same q.start "" ∧ same q.branch "" ∧ same q.basedir "")
+    ) "Unexpected creation arguments.";
+    (
+      match q.action with
+        | listing -> require (¬has_target) "list takes no target."
+        | current -> require (¬has_target) "current takes no target."
+        | help    -> require (¬has_target) "Use --help on its own."
+        | version -> require (¬has_target) "Use --version on its own."
+        | plan    -> ()
+        | clone_ignored ->
+          require (
+            has_target ∧ ¬(same q.directory "") ∧ ¬q.relative ∧ ¬q.json
+          ) "Use clone-ignored TARGET DIRECTORY."
+        | _             -> require has_target "A single target is required."
+    );
+    q
+  )

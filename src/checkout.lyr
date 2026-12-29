@@ -1,0 +1,244 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(some, none),
+  result.(ok, err),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(fs, fs.path, host.(now, command), list, text)
+let env.cli
+let env.git.(arg, args, git, one, require, same)
+let env.git
+let env.inventory
+let env.inventory.(repository, tree)
+let env.ownership
+let env.output
+
+let relative : () -> bool / process, async, fail string :=
+  | () -> (
+    let flag :=
+      git ()
+        |> args "config --type=bool --get wt.relative"
+        |> git.run;
+    match flag.status with
+      | 0 -> same flag.text "true\n"
+      | 1 -> false
+      | _ -> fail "Invalid wt.relative setting."
+  )
+
+let suffix :
+  ref repository -> ref cli.request -> string / async, process, fs.read, fail string :=
+  | _ q when q.json -> ""
+  | repo q -> (
+    let enabled := relative ();
+    match q.relative ∨ enabled with
+      | false -> ""
+      | true  -> (
+        let here := match fs.current_dir () with
+          | ok dir -> dir
+          | err _  -> git.stop "Cannot determine the current directory.";
+        match path.below (string.view repo.current) (string.view here) with
+          | none      -> ""
+          | some tail -> "${tail}"
+      )
+  )
+
+let subdirectory : ref tree -> ref string -> string / fs.read :=
+  | t tail when same tail "" -> "${t.root}"
+  | t tail -> (
+    let candidate := path.join (string.view tail) (string.view t.root);
+    match fs.canonicalize candidate with
+      | ok dir when same dir candidate -> (
+        match fs.is_dir dir with
+          | true  -> dir
+          | false -> "${t.root}"
+      )
+      | _                              -> "${t.root}"
+  )
+
+let verify : ref repository -> ref tree -> () / process, async, fs.read, fail string :=
+  | repo t -> (
+    require (¬t.bare ∧ ¬t.prunable) "No live checkout for this worktree.";
+    let root := ownership.canonical t.root;
+    require (same root t.root) "The checkout path has changed.";
+    let actual :=
+      git.at root
+        |> args "rev-parse --path-format=absolute --git-common-dir --show-toplevel"
+        |> git.read;
+    require (
+      same actual "${repo.common}\n${root}\n"
+    ) "The worktree registration has changed.";
+    ()
+  )
+
+let display :
+  ref repository -> ref tree -> bool -> ref string ->
+    () / process, async, fs.read, io, alloc, fail oom, fail string :=
+  | repo t json tail -> (
+    verify repo t;
+    match json with
+      | true  -> output.write (output.row repo true t)
+      | false -> output.path (subdirectory t tail)
+  )
+
+let {pub} destination :
+  ref repository -> ref tree -> ref cli.request ->
+    () / process, async, fs.read, io, alloc, fail oom, fail string :=
+  | repo t q -> display repo t q.json (suffix repo q)
+
+let preflight :
+  ref repository -> ref cli.request -> ref string ->
+    string / process, async, fs.read, fail string :=
+  | _ q _ when q.json -> ""
+  | repo q target     -> (
+    let tail := suffix repo q;
+    output.line_path target;
+    output.line_path tail;
+    tail
+  )
+
+let base_directory :
+  ref repository -> ref cli.request -> string / async, process, fail string :=
+  | repo q -> (
+    let setting := match same q.basedir "" with
+      | true  -> git.setting "wt.basedir" ".wt"
+      | false -> "${q.basedir}";
+    expand repo setting
+  )
+
+let expand : ref repository -> ref string -> string / fail string :=
+  | repo setting -> (
+    let first := inventory.primary repo;
+    require (¬(same setting "")) "Empty worktree base directory.";
+    let expanded := text.replace "{gitroot}" (
+      path.name (string.view first.root)
+    ) (string.view setting);
+    let joined := path.join (string.view expanded) (string.view first.root);
+    path.clean (string.view joined)
+  )
+
+let inside : ref string -> ref string -> bool :=
+  | parent child -> match path.below (string.view parent) (string.view child) with
+    | some _ -> true
+    | none   -> false
+
+let check_parent : string -> str -> string / fs.read, fail string :=
+  | parent name -> (
+    let dir  := path.join name (string.view parent);
+    let free := ownership.absent dir;
+    match free with
+      | true  -> dir
+      | false -> (
+        require (
+          same dir (ownership.canonical dir) ∧ fs.is_dir dir
+        ) "Refusing a redirected or occupied folder.";
+        dir
+      )
+  )
+
+let target_path :
+  ref repository -> ref cli.request -> string / async, process, fs.read, fail string :=
+  | repo q -> (
+    git.check_name q.target;
+    let base   := base_directory repo q;
+    let target := path.join (string.view q.target) (string.view base);
+    require (ownership.absent target) "The destination already exists.";
+    require (
+      ¬(inside repo.common target)
+    ) "Refusing to create a checkout in Git metadata.";
+    let nested := list.any (
+      | (t : ref tree) -> ¬t.primary ∧ inside t.root target
+    ) repo.trees;
+    require (¬nested) "Refusing to nest a checkout inside a linked worktree.";
+    let _ := text.split "/" check_parent "/" (path.folder (string.view target));
+    target
+  )
+
+let add_command : ref string -> ref string -> command :=
+  | reason branch -> (
+    let cmd :=
+      git ()
+        |> args "worktree add --quiet --no-guess-remote --lock --reason"
+        |> arg reason;
+    match same branch "" with
+      | true  -> cmd
+      | false ->
+        cmd
+          |> args "--no-track -b"
+          |> arg branch
+  )
+
+let create :
+  ref string -> ref string -> ref string -> ref string ->
+    () / async, process, fail string :=
+  | target branch start reason -> (
+    git.check_name branch;
+    let exists := git.exists branch;
+    match exists with
+      | true  -> (
+        require (same start "") "A start point cannot reset an existing branch.";
+        let _ :=
+          add_command reason ""
+            |> arg "--"
+            |> arg target
+            |> arg branch
+            |> git.read;
+        ()
+      )
+      | false -> (
+        let from := match same start "" with
+          | true  -> "HEAD"
+          | false -> "${start}";
+        let commit := git.revision from;
+        let _      :=
+          add_command reason branch
+            |> arg "--"
+            |> arg target
+            |> arg commit
+            |> git.read;
+        ()
+      )
+  )
+
+let register :
+  ref repository -> ref tree -> ref string -> ref string ->
+    () / async, process, fs.read, fs.write, fail string :=
+  | repo t branch reason -> (
+    require (same t.branch branch) "Unexpected branch. The checkout remains locked.";
+    ownership.verify_lock repo t reason;
+    ownership.set repo t false true;
+    ownership.verify_lock repo t reason;
+    let _ :=
+      git ()
+        |> args "worktree unlock --"
+        |> arg t.root
+        |> git.read;
+    ()
+  )
+
+let {pub} add :
+  ref repository -> ref cli.request ->
+    () / async, process, clock, fs.read, fs.write, io, alloc, fail oom, fail string :=
+  | repo q -> (
+    let target := target_path repo q;
+    let tail   := preflight repo q target;
+    let branch := match same q.branch "" with
+      | true  -> "${q.target}"
+      | false -> "${q.branch}";
+    let reason := "worktree registration ${now ()}";
+    create target branch q.start reason;
+    let fresh := inventory.refresh repo;
+    register fresh (inventory.find fresh target) branch reason;
+    report target q.json tail
+  )
+
+let report :
+  ref string -> bool -> ref string ->
+    () / async, process, fs.read, io, alloc, fail oom, fail string :=
+  | target json tail -> (
+    let ready := inventory.load ();
+    display ready (inventory.find ready target) json tail
+  )

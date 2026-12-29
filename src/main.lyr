@@ -1,0 +1,136 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(some, none),
+  result.(err, ok),
+  task.(async),
+  text.(string),
+)
+let env.std.(
+  fs,
+  host.(argument, arguments, exit, failure, success, tool, warn),
+  list, process,
+)
+let env.(checkout, cli, clone, inventory, output, ownership)
+let env.git.(arg, require, same)
+let env.inventory.(repository)
+
+let usage : string := """
+  worktree 0.1.0
+
+  worktree [list] [--json]
+  worktree current
+  worktree path TARGET
+  worktree [add] TARGET [START] [-b BRANCH] [--basedir DIR]
+  worktree clone-ignored TARGET DIRECTORY
+  worktree manage|unmanage|protect|unprotect TARGET
+  worktree plan [TARGET] [--into BRANCH] [--json]
+  worktree remove TARGET [--into BRANCH] [--apply]
+  worktree poi [--worktrees] [--apply] [--help]
+
+  Aliases: ls for list, new for add, tidy for plan, -d for remove.
+  A target is a branch, directory name or path. A bare target opens or creates.
+  --relative preserves the current subdirectory when possible.
+  --nocd prints a path, as usual. Use --json for machine-readable output.
+  On APFS, clone an ignored top-level directory into a managed checkout.
+  Removal is a dry run unless you pass --apply. The remove command keeps branches.
+  Only poi --apply can delete local branches. See worktree poi --help.
+  """
+
+let main :
+  () -> exit / io, process, async, clock, diverge, fs.read, fs.write, alloc, fail oom :=
+  | () -> (
+    let result := with attempt string
+      match argument 0 with
+        | some "poi" -> forward "lyren-worktree-poi"
+        | _          -> run (cli.parse (arguments ()));
+    match result with
+      | err why -> (
+        warn "worktree: ${why}";
+        failure 1
+      )
+      | ok code -> code
+  )
+
+let run :
+  cli.request ->
+    exit / io, process, async, clock, diverge, fs.read, fs.write, alloc, fail oom, fail string :=
+  | q -> match q.action with
+    | cli.help    -> (
+      output.write usage;
+      success
+    )
+    | cli.version -> (
+      output.write "worktree 0.1.0";
+      success
+    )
+    | cli.plan    -> forward "lyren-worktree-cleanup"
+    | cli.remove  -> forward "lyren-worktree-cleanup"
+    | _ -> (
+      dispatch (inventory.load ()) q;
+      success
+    )
+
+let forward : ref string -> exit / io, process, async, alloc, fail oom, fail string :=
+  | helper -> (
+    let cmd := list.fold (| cmd word -> arg word cmd) (tool helper) (arguments ());
+    match process.run cmd with
+      | ok 0  -> success
+      | ok n  -> failure n
+      | err _ -> fail "Cannot start the worktree helper."
+  )
+
+let dispatch :
+  ref repository -> ref cli.request ->
+    () / io, process, async, clock, diverge, fs.read, fs.write, alloc, fail oom, fail string :=
+  | repo q -> match q.action with
+    | cli.listing -> output.listing repo q.json
+    | cli.current -> checkout.destination repo (inventory.find repo repo.current) q
+    | cli.path    -> checkout.destination repo (inventory.find repo q.target)     q
+    | cli.visit   -> (
+      match inventory.resolve repo q.target with
+        | some t -> (
+          require (same q.start "" ∧ same q.branch "") "The worktree already exists.";
+          checkout.destination repo t q
+        )
+        | none   -> locked repo q
+    )
+    | _           -> locked repo q
+
+let locked :
+  ref repository -> ref cli.request ->
+    () / io, process, async, clock, diverge, fs.read, fs.write, alloc, fail oom, fail string :=
+  | repo q -> (
+    let file   := ownership.lock repo;
+    let result := with attempt string
+      mutate (inventory.refresh repo) q;
+    ownership.release file result
+  )
+
+let mutate :
+  ref repository -> ref cli.request ->
+    () / io, process, async, clock, diverge, fs.read, fs.write, alloc, fail oom, fail string :=
+  | repo q -> match q.action with
+    | cli.visit -> (
+      match inventory.resolve repo q.target with
+        | none   -> checkout.add repo q
+        | some _ -> fail "A matching worktree appeared before registration."
+    )
+    | cli.add   -> checkout.add repo q
+    | cli.clone_ignored -> clone.copy repo (inventory.find repo q.target) q.directory
+    | cli.manage        -> update repo q false true
+    | cli.unmanage      -> update repo q false false
+    | cli.protect       -> update repo q true  true
+    | cli.unprotect     -> update repo q true  false
+    | _                 -> fail "Unsupported operation."
+
+let update :
+  ref repository -> ref cli.request -> bool -> bool ->
+    () / fs.read, fs.write, io, alloc, fail oom, fail string :=
+  | repo q protection enable -> (
+    let t := inventory.find repo q.target;
+    ownership.set repo t protection enable;
+    output.write (output.row repo q.json t)
+  )

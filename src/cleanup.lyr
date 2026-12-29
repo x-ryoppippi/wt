@@ -1,0 +1,197 @@
+let env.core.(
+  arith.(div),
+  bool.(bool, false, true),
+  effect.(diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u64),
+  option.(some, none, option),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, list, list.(cons, list, nil), text)
+let env.(removal, cli, git, guards, inventory, output, ownership, usage)
+let env.git.(arg, args, require, same)
+let env.inventory.(repository, tree)
+
+let context := (
+  into    : string,
+  base_id : string,
+  now     : u64,
+  json    : bool,
+)
+
+let review := (
+  status  : ownership.status,
+  metrics : usage.metrics,
+  reasons : string,
+)
+
+let start : ref cli.request -> context / async, process, fail string :=
+  | q -> (
+    let now := usage.timestamp ();
+    let id  := guards.base q.into;
+    context (into := "${q.into}", base_id := id, now := now, json := q.json)
+  )
+
+let decision :
+  ref repository -> ref tree -> ref context -> ref ownership.status ->
+    ref usage.metrics -> string / async, process, fs.read, alloc, fail oom, diverge :=
+  | repo t context state metrics -> (
+    let blocked := removal.protection repo t state context.into context.base_id;
+    match same blocked "" with
+      | false -> blocked
+      | true when ¬(usage.known metrics) -> "unknown-metrics"
+      | true -> guards.evaluate repo t state context.base_id guards.history
+  )
+
+let inspect :
+  ref repository -> ref tree -> ref context ->
+    review / async, process, fs.read, alloc, fail oom, diverge :=
+  | repo t context -> (
+    let state   := ownership.inspect repo t;
+    let metrics := usage.measure context.now t state;
+    let why     := decision repo t context state metrics;
+    review (status := state, metrics := metrics, reasons := why)
+  )
+
+let reasons : ref review -> string :=
+  | item when same item.reasons "" -> "merged"
+  | item -> "${item.reasons}"
+
+let human_age : option u64 -> string :=
+  | none                 -> "unknown age"
+  | some s when s < 60   -> "${s}s"
+  | some s when s < 3600 -> "${div s 60}m"
+  | some s when s < 86400 -> "${div s 3600}h"
+  | some s                -> "${div s 86400}d"
+
+let human_size : option u64 -> string :=
+  | none -> "unknown size"
+  | some n when n < 1048576    -> "${div n 1024} KiB"
+  | some n when n < 1073741824 -> "${div n 1048576} MiB"
+  | some n -> "${div n 1073741824} GiB"
+
+let human :
+  ref repository -> ref tree -> ref context -> ref review -> string / alloc, fail oom :=
+  | repo t context item -> (
+    let label     := output.description repo t item.status;
+    let dedicated := match item.metrics.private_bytes with
+      | none   -> ""
+      | some n -> ", ${human_size (some n)} private";
+    let estimate :=
+      "${human_size item.metrics.bytes} allocated${dedicated}  ${human_age item.metrics.seconds}";
+    match same item.reasons "" with
+      | true  -> "candidate  ${estimate}  ${label}  merged into ${context.into}"
+      | false -> "keep       ${estimate}  ${label}  ${item.reasons}"
+  )
+
+let machine :
+  ref repository -> ref tree -> ref context -> ref review -> string / alloc, fail oom :=
+  | repo t context item -> (
+    let fields := output.fields repo t item.status;
+    let base   :=
+      "\"into\":${output.quote context.into},\"baseHead\":${output.quote context.base_id}";
+    let stats :=
+      "\"ageSeconds\":${usage.display item.metrics.seconds},\"sizeBytes\":${usage.display item.metrics.bytes},\"privateBytes\":${usage.display item.metrics.private_bytes}";
+    let eligible := output.flag (same item.reasons "");
+    let why      := reasons item;
+    let codes    := text.parts " " (string.view why)
+      |> list.map (| (word : string) -> output.quote word);
+    "{${fields},${base},${stats},\"eligible\":${eligible},\"reasons\":[${text.join "," codes}]}"
+  )
+
+let row :
+  ref repository -> ref context -> ref tree ->
+    string / async, process, fs.read, alloc, fail oom, diverge :=
+  | repo context t -> (
+    let item := inspect repo t context;
+    match context.json with
+      | true  -> machine repo t context item
+      | false -> human repo t context item
+  )
+
+let all :
+  ref repository -> ref context -> ref (list tree) -> string ->
+    string / async, process, fs.read, alloc, fail oom, diverge :=
+  | _ _ nil body -> body
+  | repo context (cons (t, rest)) body -> (
+    let next := row repo context t;
+    all repo context rest (output.append context.json body next)
+  )
+
+let {pub} plan :
+  ref repository -> ref cli.request ->
+    () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
+  | repo q -> (
+    let context := start q;
+    let body    := match same q.target "" with
+      | true  -> all repo context repo.trees ""
+      | false -> row repo context (inventory.find repo q.target);
+    output.rows q.json body
+  )
+
+let eligible : ref review -> () / fail string :=
+  | item -> require (same item.reasons "") "Refusing removal (${item.reasons})."
+
+let remove :
+  ref tree -> bool -> () / async, process, io, alloc, fail oom, fail string :=
+  | t as_json -> (
+    removal.remove t;
+    match as_json with
+      | true  ->
+        output.write
+          "{\"removed\":true,\"path\":${output.quote t.root},\"branch\":${output.quote t.branch}}"
+      | false -> output.write "Removed ${output.quote t.root}. Kept branch ${t.branch}."
+  )
+
+let recheck :
+  ref repository -> ref tree -> ref context -> ref review ->
+    () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
+  | repo t context previous -> (
+    let fresh := inventory.find repo t.root;
+    require (
+      same fresh.root t.root ∧ same fresh.branch t.branch ∧ same fresh.head t.head
+    ) "The checkout has changed.";
+    verified repo fresh context previous.status.admin
+  )
+
+let verified :
+  ref repository -> ref tree -> ref context -> ref string ->
+    () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
+  | repo fresh context admin -> (
+    let latest := inspect repo fresh context;
+    eligible latest;
+    require (same latest.status.admin admin) "The worktree registration changed.";
+    commit fresh context
+  )
+
+let commit :
+  ref tree -> ref context -> () / async, process, io, alloc, fail oom, fail string :=
+  | t context -> (
+    let base := guards.base context.into;
+    require (same base context.base_id) "The merge base has changed.";
+    remove t context.json
+  )
+
+let confirm :
+  ref repository -> ref tree -> ref context -> ref review ->
+    () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
+  | repo t context previous -> (
+    let fresh := inventory.refresh repo;
+    let base  := guards.base context.into;
+    require (same base context.base_id) "The merge base has changed.";
+    recheck fresh t context previous
+  )
+
+let {pub} apply :
+  ref repository -> ref cli.request ->
+    () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
+  | repo q -> (
+    require q.apply "Removal requires --apply.";
+    let t       := inventory.find repo q.target;
+    let context := start q;
+    let item    := inspect repo t context;
+    eligible item;
+    confirm repo t context item
+  )

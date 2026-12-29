@@ -1,0 +1,48 @@
+let env.core.(
+  bool.(false, true),
+  effect.(attempt, diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  result.(err, ok),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, host.(arguments, exit, failure, success, warn))
+let env.(branches, inventory, output, ownership, poi_options, poi_plan)
+
+let main :
+  () -> exit / async, process, diverge, fs.read, fs.write, io, alloc, fail oom :=
+  | () -> (
+    let result := with attempt string
+      run (poi_options.parse (arguments ()));
+    match result with
+      | ok _    -> success
+      | err why -> (
+        warn "worktree poi: ${why}";
+        failure 1
+      )
+  )
+
+let run :
+  poi_options.action ->
+    () / async, process, diverge, fs.read, fs.write, io, alloc, fail oom, fail string :=
+  | poi_options.help -> output.write poi_options.usage
+  | poi_options.protect (enable, names) -> (
+    let repo   := inventory.load ();
+    let file   := ownership.lock repo;
+    let result := with attempt string
+      let _ := inventory.refresh repo
+      branches.locks enable names;
+    ownership.release file result
+  )
+  | poi_options.scan q -> (
+    let repo := inventory.load ();
+    match q.apply with
+      | false -> poi_plan.run repo q
+      | true  -> (
+        let file   := ownership.lock repo;
+        let result := with attempt string
+          poi_plan.run (inventory.refresh repo) q;
+        ownership.release file result
+      )
+  )

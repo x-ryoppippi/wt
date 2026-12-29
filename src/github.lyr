@@ -1,0 +1,152 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(some, none),
+  result.(ok, err),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(host.(tool, command), list.(list, cons, nil), parse, text)
+let env.(columns, git)
+let env.git.(arg, args, require, same)
+
+let query : string := """
+  query Worktree($owner: String!, $repo: String!, $branch: String!, $ref: String!) {
+    repository(owner: $owner, name: $repo) {
+      nameWithOwner
+      defaultBranchRef { name }
+      ref(qualifiedName: $ref) { target { oid } }
+      pullRequests(first: 2, headRefName: $branch) {
+        totalCount
+        nodes {
+          number
+          state
+          headRefName
+          headRefOid
+          headRepository { nameWithOwner }
+          baseRepository { nameWithOwner }
+        }
+      }
+    }
+  }
+  """
+
+let projection : string := """
+  .errors as $errors | .data.repository |
+  if $errors != null or (has("ref") | not) or
+    (.nameWithOwner | type) != "string" or
+    (.defaultBranchRef.name | type) != "string" or
+    (.ref != null and (.ref.target.oid | type) != "string") or
+    (.pullRequests.totalCount | type) != "number" or
+    (.pullRequests.nodes | type) != "array" or
+    (.pullRequests.nodes | length) != ([2, .pullRequests.totalCount] | min) or
+    (.pullRequests.nodes | any(
+      (.number | type) != "number" or
+      (.state | type) != "string" or
+      (.headRefName | type) != "string" or
+      (.headRefOid | type) != "string" or
+      (.baseRepository.nameWithOwner | type) != "string" or
+      (.headRepository != null and (.headRepository.nameWithOwner | type) != "string")
+    ))
+  then "invalid"
+  else .pullRequests.nodes[0] as $p |
+    ["repo", .nameWithOwner, .defaultBranchRef.name, (.ref.target.oid // "-"),
+     .pullRequests.totalCount, $p.number, $p.state, $p.headRefName,
+     $p.headRefOid, $p.headRepository.nameWithOwner, $p.baseRepository.nameWithOwner,
+     "end"] | @tsv
+  end
+  """
+
+let field : ref string -> command -> command :=
+  | value cmd ->
+    cmd
+      |> arg "-f"
+      |> arg value
+
+let project : ref string -> command / fail string :=
+  | slug -> (
+    let (owner, repo) := match text.cut "/" (string.view slug) with
+      | some pair -> pair
+      | none      -> fail "Missing repository name.";
+    tool "gh"
+      |> args "api graphql --hostname github.com"
+      |> field "query=${query}"
+      |> field "owner=${owner}"
+      |> field "repo=${repo}"
+  )
+
+let request : ref string -> ref string -> command / fail string :=
+  | slug branch -> (
+    project slug
+      |> field "branch=${branch}"
+      |> field "ref=refs/heads/${branch}"
+      |> arg "--jq"
+      |> arg projection
+  )
+
+let {pub} pull := (
+  count  : string,
+  number : string,
+  state  : string,
+  branch : string,
+  head   : string,
+  source : string,
+  base   : string,
+)
+
+let {pub} response := (
+  default : string,
+  current : string,
+  pr      : pull,
+)
+
+let parse_pull : list string -> pull / fail string :=
+  | fields -> (
+    let (count, first) := columns.take fields;
+    let (number, status) := columns.take first;
+    let (state, details) := columns.take status;
+    let (name, revision) := columns.take details;
+    let (head, repos) := columns.take revision;
+    let (source, target) := columns.take repos;
+    let (base, footer) := columns.take target;
+    require (same (columns.last footer) "end") "Incomplete pull request information.";
+    pull (
+      count  := count,
+      number := number,
+      state  := state,
+      branch := name,
+      head   := head,
+      source := source,
+      base   := base
+    )
+  )
+
+let decode : ref string -> list string -> response / fail string :=
+  | slug (cons ("repo", cons (repo, details))) -> (
+    let (default, rest) := columns.take details;
+    let (current, fields) := columns.take rest;
+    require (
+      same slug repo ∧ ¬(same default "" ∨ same current "")
+    ) "Unknown GitHub repository or default branch.";
+    response (default := default, current := current, pr := parse_pull fields)
+  )
+  | _ _ -> fail "Invalid GitHub response."
+
+let {pub} fetch :
+  ref string -> ref string -> response / async, process, alloc, fail oom, fail string :=
+  | slug branch -> (
+    let result := git.run (request slug branch);
+    require (
+      decide_bool (result.status = 0)
+    ) "GitHub query failed. Check gh authentication and permissions.";
+    let data := git.line result.text;
+    require (¬(text.has "\n" (string.view data))) "Unexpected GitHub response.";
+    decode slug (text.parts "\t" (string.view data))
+  )
+
+let {pub} positive : ref string -> bool :=
+  | value -> match parse.natural 4294967295 (string.view value) with
+    | ok n when 0 < n -> true
+    | _               -> false

@@ -1,0 +1,40 @@
+let env.core.(
+  effect.(attempt, diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  result.(err, ok),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, host.(arguments, exit, failure, success, warn))
+let env.(cleanup, cli, inventory, ownership)
+
+let main :
+  () -> exit / io, process, async, diverge, fs.read, fs.write, alloc, fail oom :=
+  | () -> (
+    let result := with attempt string
+      run (cli.parse (arguments ()));
+    match result with
+      | err why -> (
+        warn "worktree: ${why}";
+        failure 1
+      )
+      | ok _    -> success
+  )
+
+let run :
+  cli.request ->
+    () / io, process, async, diverge, fs.read, fs.write, alloc, fail oom, fail string :=
+  | q -> (
+    let repo := inventory.load ();
+    match q.action with
+      | cli.plan -> cleanup.plan repo q
+      | cli.remove when q.apply -> (
+        let file   := ownership.lock repo;
+        let result := with attempt string
+          cleanup.apply (inventory.refresh repo) q;
+        ownership.release file result
+      )
+      | cli.remove -> cleanup.plan repo q
+      | _          -> fail "Expected plan or remove."
+  )

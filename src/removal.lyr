@@ -1,0 +1,64 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  mem.(ref),
+  option.(some, none),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs.path, list, text)
+let env.git
+let env.git.(arg, args, require, same)
+let env.inventory.(repository, tree)
+let env.ownership
+
+let {pub} because : bool -> string -> string -> string :=
+  | false _ before -> before
+  | true reason before when same before "" -> reason
+  | true reason before -> "${before} ${reason}"
+
+let encloses : ref string -> ref string -> bool :=
+  | dir item -> match path.below (string.view dir) (string.view item) with
+    | some _ -> true
+    | none   -> false
+
+let {pub} protection :
+  ref repository -> ref tree -> ref ownership.status -> ref string -> ref string ->
+    string :=
+  | repo t state into base_id -> (
+    let default := same t.branch "main" ∨ same t.branch "master" ∨ same t.branch into;
+    let nested  := list.any (
+      | (other : ref tree) -> ¬(same t.root other.root) ∧ encloses t.root other.root
+    ) repo.trees;
+    ""
+      |> because t.primary "primary"
+      |> because (same t.root repo.current) "current"
+      |> because default "default-branch"
+      |> because (¬state.managed) "unmanaged"
+      |> because state.protected "protected"
+      |> because t.locked "locked"
+      |> because t.prunable "prunable"
+      |> because t.detached "detached"
+      |> because t.bare "bare"
+      |> because nested "nested"
+      |> because (
+        t.unknown ∨ state.unknown ∨ same t.head "" ∨ same t.branch ""
+      ) "unknown"
+      |> because (same base_id "") "unknown-base"
+  )
+
+let {pub} remove : ref tree -> () / process, async, fail string :=
+  | t -> (
+    let others :=
+      git.at t.root
+        |> args "ls-files --others -z"
+        |> git.read;
+    require (same others "") "Unexpected untracked or ignored files.";
+    require (¬(git.nested t.root true)) "The checkout contains another Git repository.";
+    let _ :=
+      git.git ()
+        |> args "worktree remove --"
+        |> arg t.root
+        |> git.read;
+    ()
+  )

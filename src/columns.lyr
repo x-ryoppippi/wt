@@ -1,0 +1,10 @@
+let env.core.(effect.(fail), text.(string))
+let env.std.list.(list, cons, nil)
+
+let {pub} take : list string -> (string, list string) / fail string :=
+  | cons (value, rest) -> (value, rest)
+  | nil                -> fail "Missing field."
+
+let {pub} last : list string -> string / fail string :=
+  | cons (value, nil) -> value
+  | _                 -> fail "Unexpected number of fields."

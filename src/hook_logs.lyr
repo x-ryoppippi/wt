@@ -1,0 +1,87 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, decide_bool, false, true),
+  num.(u8, u32, u64),
+  option.(some, none),
+  result.(err, ok),
+  text.(bytes, str, string),
+  mem.(ref),
+)
+let env.std.(fs, text)
+let env.ownership
+
+let digit : u8 -> bool :=
+  | c when 48  ≤ c ∧ c ≤ 57  -> true
+  | c when 97  ≤ c ∧ c ≤ 100 -> true
+  | c when 102 ≤ c ∧ c ≤ 110 -> true
+  | c when 112 ≤ c ∧ c ≤ 115 -> true
+  | c when 118 ≤ c ∧ c ≤ 122 -> true
+  | _                        -> false
+
+let store_hash : u32 -> bytes -> bool :=
+  | 43 _ -> true
+  | at data when at < slice.len data -> (digit data[at] ∧ store_hash (at + 1) data)
+  | _ _ -> false
+
+let regular : ref string -> u64 -> bool / fs.read :=
+  | path size -> match fs.symlink_metadata path with
+    | err _    -> false
+    | ok facts -> match facts.kind with
+      | fs.file -> decide_bool (facts.size = size)
+      | _       -> false
+
+let matches : ref string -> ref string -> bool / fs.read :=
+  | runner link -> match fs.read_link link with
+    | err _    -> false
+    | ok value -> (
+      let target := string.view value;
+      decide_bool (str.len target = 46)
+        ∧ text.starts "/nix/store/" target
+        ∧ text.ends "-hk" target
+        ∧ store_hash 11 (str.bytes target)
+        ∧ regular runner 47
+        ∧ (
+          match fs.read_to_string runner with
+            | err _  -> false
+            | ok raw -> match text.drop_end "\n" (string.view raw) with
+              | none      -> false
+              | some line -> text.equal line target
+        )
+    )
+
+let artefact : bool -> fs.file_type -> str -> bool :=
+  | true fs.directory "output"      -> true
+  | true fs.file      "hk.log"      -> true
+  | true fs.file      "output.log"  -> true
+  | true fs.file      "output.lock" -> true
+  | _ _ _ -> false
+
+let log : bool -> fs.file_type -> str -> bool :=
+  | true fs.file name when 4 < str.len name -> text.ends ".log" name
+  | _ _ _ -> false
+
+let completed : ref string -> bool / fs.read :=
+  | hk -> match fs.read_dir hk with
+    | err _ -> ownership.absent hk
+    | ok listing -> (
+      let output := "${hk}/output";
+      fs.entries artefact true listing ∧ regular "${hk}/output.lock" 0 ∧ (
+        match fs.read_dir output with
+          | ok files -> fs.entries log true files
+          | err _    -> ownership.absent output
+      )
+    )
+
+// repo-hooks records the runner and its GC root as a pair. Never follow the link.
+let {pub} ready : ref string -> bool / fs.read :=
+  | admin -> (
+    let merge  := "${admin}/MERGE_RR";
+    let runner := "${admin}/repo-hooks-runner";
+    let link   := "${runner}-root";
+    let hk     := "${admin}/hk";
+    (ownership.absent merge ∨ regular merge 0) ∧ (
+      match ownership.absent runner with
+        | true  -> ownership.absent link ∧ ownership.absent hk
+        | false -> matches runner link ∧ completed hk
+    )
+  )

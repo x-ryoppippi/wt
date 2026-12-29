@@ -1,0 +1,106 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  mem.(mut),
+  text.(string),
+)
+let env.std.(list.(cons, list, nil), text)
+let env.git.(require)
+
+let {pub} settings := (
+  apply     : bool := false,
+  dry_run   : bool := false,
+  closed    : bool := false,
+  deep      : bool := false,
+  debug     : bool := false,
+  json      : bool := false,
+  worktrees : bool := false,
+  has_scan  : bool := false,
+  has_state : bool := false,
+)
+
+let {pub} action := (
+  | help
+  | protect (bool, list string)
+  | scan    settings
+)
+
+let {pub} parse : list string -> action / fail string :=
+  | cons ("poi", rest) -> (
+    match rest with
+      | cons ("--help", nil)   -> help
+      | cons ("-h",     nil)   -> help
+      | cons ("lock",   names) -> protect (true,  names)
+      | cons ("unlock", names) -> protect (false, names)
+      | args -> (
+        let defaults := settings ();
+        scan (options args defaults)
+      )
+  )
+  | _                  -> fail "Expected poi."
+
+let options : list string -> settings -> settings / fail string :=
+  | nil q -> (
+    require (¬(q.apply ∧ q.dry_run)) "Use either --apply or --dry-run.";
+    q
+  )
+  | (cons (word, rest)) input -> (
+    let q := mut input;
+    match string.view word with
+      | "--apply"   -> (
+        q.apply := true;
+        options rest q
+      )
+      | "--dry-run" -> (
+        q.dry_run := true;
+        options rest q
+      )
+      | "--debug"   -> (
+        q.debug := true;
+        options rest q
+      )
+      | "--json"    -> (
+        q.json := true;
+        options rest q
+      )
+      | "--worktrees" -> (
+        q.worktrees := true;
+        options rest q
+      )
+      | "--state"     -> (
+        require (¬q.has_state) "Choose one pull request state.";
+        q.has_state := true;
+        match rest with
+          | cons ("merged", more) -> options more q
+          | cons ("closed", more) -> (
+            q.closed := true;
+            options more q
+          )
+          | _                     -> fail "Expected --state merged or --state closed."
+      )
+      | "--scan" -> (
+        require (¬q.has_scan) "Choose one scan mode.";
+        q.has_scan := true;
+        match rest with
+          | cons ("quick", more) -> options more q
+          | cons ("deep",  more) -> (
+            q.deep := true;
+            options more q
+          )
+          | _                    -> fail "Expected --scan quick or --scan deep."
+      )
+      | _        -> fail "Unknown poi option. See worktree poi --help."
+  )
+
+let {pub} usage : string := """
+  worktree poi [--dry-run | --apply] [--scan quick|deep] [--state merged|closed]
+               [--worktrees] [--debug] [--json]
+  worktree poi lock BRANCH...
+  worktree poi unlock BRANCH...
+
+  Preview local branches with a matching GitHub pull request.
+  The defaults are --dry-run, --scan quick and --state merged.
+  Deep scans include other GitHub remotes. Closed also includes unmerged PRs.
+  --worktrees allows eligible managed checkouts of merged PRs only.
+  --apply deletes eligible local branches. Remote refs are never changed.
+  """

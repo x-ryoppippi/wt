@@ -1,0 +1,190 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u32),
+  option.(some, none),
+  task.(async),
+  text.(bytes, str, string),
+)
+let env.std.(list, list.(list, cons, nil), text)
+let env.git
+let env.git.(arg, args, git, require, same)
+
+let {pub} remote := (
+  name : string,
+  slug : string,
+)
+
+let path : str -> str / fail string :=
+  | url -> match text.drop_start "https://github.com/" url with
+    | some tail -> tail
+    | none -> (
+      match text.drop_start "git@github.com:" url with
+        | some tail -> tail
+        | none -> (
+          match text.drop_start "ssh://git@github.com/" url with
+            | some tail -> tail
+            | none      -> fail "Expected a GitHub.com HTTPS or SSH remote."
+        )
+    )
+
+let character : u8 -> bool :=
+  | c when 65 ≤ c ∧ c ≤ 90  -> true
+  | c when 97 ≤ c ∧ c ≤ 122 -> true
+  | c when 48 ≤ c ∧ c ≤ 57  -> true
+  | 45 -> true
+  | 46 -> true
+  | 95 -> true
+  | _  -> false
+
+let valid : u32 -> bytes -> bool :=
+  | i part when i < slice.len part -> (
+    match character part[i] with
+      | true  -> valid (i + 1) part
+      | false -> false
+  )
+  | i _ -> 0 < i
+
+let slug : str -> string / fail string :=
+  | raw -> (
+    let tail := path raw;
+    let full := match text.drop_end ".git" tail with
+      | some name -> name
+      | none      -> tail;
+    let (owner, repo) := match text.cut "/" full with
+      | some pair -> pair
+      | none      -> fail "Missing repository name.";
+    require (
+      valid 0 (str.bytes owner) ∧ valid 0 (str.bytes repo)
+    ) "Invalid remote name.";
+    require (
+      ¬(text.starts "." owner ∨ text.equal repo "." ∨ text.equal repo "..")
+    ) "Invalid repository path.";
+    "${full}"
+  )
+
+let address : ref string -> bool -> string / process, async, fail string :=
+  | name push -> (
+    let cmd   := git () |> args "remote get-url --all";
+    let query := match push with
+      | true  -> cmd |> arg "--push"
+      | false -> cmd;
+    let url :=
+      query
+        |> arg "--"
+        |> arg name
+        |> git.one;
+    slug (string.view url)
+  )
+
+let resolve : string -> remote / async, process, fail string :=
+  | name -> (
+    let fetch := address name false;
+    require (same fetch (address name true)) "The fetch and push repositories differ.";
+    remote (name := name, slug := fetch)
+  )
+
+let selected : bool -> ref string -> bool :=
+  | deep name -> deep ∨ same name "origin" ∨ same name "upstream"
+
+let name : string -> string / fail string :=
+  | key -> match text.drop_start "remote." (string.view key) with
+    | some tail -> (
+      match text.drop_end ".url" tail with
+        | some remote when 0 < str.len remote -> "${remote}"
+        | _                                   -> fail "Invalid remote name."
+    )
+    | none -> fail "Invalid remote configuration."
+
+// A preference such as remote.origin.pruneTags alone makes git remote list origin.
+let configured : () -> list string / async, process, alloc, fail oom, fail string :=
+  | () -> (
+    let keys :=
+      git ()
+        |> args "config --null --name-only --get-regexp"
+        |> arg "^remote\\..+\\.url$"
+        |> git.run;
+    match keys.status with
+      | 1 -> nil
+      | 0 -> (
+        match text.drop_end "\u{0}" (string.view keys.text) with
+          | some body -> text.parts "\u{0}" body |> list.map name
+          | none      -> fail "Incomplete remote configuration."
+      )
+      | _ -> fail "Cannot read remote configuration."
+  )
+
+let {pub} load : bool -> list remote / async, process, alloc, fail oom, fail string :=
+  | deep -> (
+    let remotes :=
+      configured ()
+        |> list.filter (selected deep)
+        |> list.map resolve;
+    require (0 < list.size remotes) "No GitHub remote in the scan.";
+    remotes
+  )
+
+let choice : ref string -> string / async, process, fail string :=
+  | key -> (
+    let result :=
+      git ()
+        |> args "config --get-all"
+        |> arg key
+        |> git.run;
+    match result.status with
+      | 0 -> (
+        let value := git.line result.text;
+        require (
+          ¬(text.has "\n" (string.view value) ∨ same value "")
+        ) "Ambiguous tracking configuration.";
+        value
+      )
+      | 1 -> ""
+      | _ -> fail "Cannot read branch configuration."
+  )
+
+let find : ref string -> ref (list remote) -> string :=
+  | _ nil -> ""
+  | name (cons (first, _)) when same name first.name -> "${first.slug}"
+  | name (cons (_, rest)) -> find name rest
+
+let push_matches : ref string -> ref string -> bool / process, async, fail string :=
+  | branch remote -> (
+    let push     := choice "branch.${branch}.pushRemote";
+    let fallback := choice "remote.pushDefault";
+    same push remote ∨ (same push "" ∧ (same fallback "" ∨ same fallback remote))
+  )
+
+let {pub} source :
+  ref string -> ref (list remote) -> string / process, async, fail string :=
+  | branch targets -> (
+    let tracked := choice "branch.${branch}.remote";
+    let merge   := choice "branch.${branch}.merge";
+    let remote  := match same tracked "" with
+      | true  -> "origin"
+      | false -> "${tracked}";
+    let ref_ok := (same tracked "" ∧ same merge "")
+      ∨ (¬(same tracked "") ∧ same merge "refs/heads/${branch}");
+    match ref_ok ∧ push_matches branch remote with
+      | true  -> find remote targets
+      | false -> ""
+  )
+
+let equal : ref (list remote) -> ref (list remote) -> bool :=
+  | nil nil -> true
+  | (cons (r, rest)) (cons (other, more))
+    when same r.name other.name ∧ same r.slug other.slug -> equal rest more
+  | _ _ -> false
+
+let {pub} confirm :
+  bool -> ref (list remote) -> ref string -> ref string ->
+    () / async, process, alloc, fail oom, fail string :=
+  | deep previous branch expected -> (
+    let now := load deep;
+    require (equal previous now) "Git remotes changed during the scan.";
+    let current := source branch now;
+    require (same current expected) "Branch tracking changed during the scan."
+  )

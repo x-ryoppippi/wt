@@ -1,0 +1,257 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(some, none),
+  result.(ok, err),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(fs, fs.path, list, text)
+let env.git
+let env.git.(arg, args, require, same)
+let env.inventory.(repository, tree)
+let env.(hook_logs, ownership, removal, usage)
+
+let {pub} base : ref string -> string / process, async :=
+  | name -> (
+    let revision := with attempt string
+      git.check_name name
+      git.revision   "refs/heads/${name}";
+    match revision with
+      | ok hash -> hash
+      | err _   -> ""
+  )
+
+let ordinary : bool -> fs.file_type -> str -> bool :=
+  | false _ _ -> false
+  | _ fs.directory name ->
+    text.equal name "logs" ∨ text.equal name "refs" ∨ text.equal name "hk"
+  | _ fs.symlink "repo-hooks-runner-root" -> true
+  | _ fs.file name -> (
+    match name with
+      | "index"                -> true
+      | "HEAD"                 -> true
+      | "ORIG_HEAD"            -> true
+      | "FETCH_HEAD"           -> true
+      | "COMMIT_EDITMSG"       -> true
+      | "MERGE_RR"             -> true
+      | "repo-hooks-runner"    -> true
+      | "gitdir"               -> true
+      | "commondir"            -> true
+      | "lyren-worktree.owner" -> true
+      | _                      -> false
+  )
+  | _ _ _ -> false
+
+let ready : ref string -> bool / fs.read :=
+  | admin -> match fs.read_dir admin with
+    | err _ -> false
+    | ok entries ->
+      fs.entries ordinary true entries
+        ∧ hook_logs.ready admin
+        ∧ empty_refs admin
+        ∧ ordinary_logs admin
+        ∧ no_draft admin
+
+// A completed commit leaves its message behind. A newer edit may be an unsaved draft.
+let no_draft : ref string -> bool / fs.read :=
+  | admin -> (
+    let file := "${admin}/COMMIT_EDITMSG";
+    match fs.symlink_metadata file with
+      | err _ -> ownership.absent file
+      | ok message -> (
+        match fs.symlink_metadata "${admin}/logs/HEAD" with
+          | err _  -> false
+          | ok log -> earlier message.modified log.modified
+      )
+  )
+
+let earlier : (u64, u32) -> (u64, u32) -> bool :=
+  | (a, ns) (b, later) when a = b -> ns ≤ later
+  | (a, _) (b, _)                 -> a < b
+
+let empty_refs : ref string -> bool / fs.read :=
+  | admin -> (
+    let dir := "${admin}/refs";
+    match fs.read_dir dir with
+      | ok entries -> fs.entries (| _ _ _ -> false) true entries
+      | err _      -> ownership.absent dir
+  )
+
+let ordinary_logs : ref string -> bool / fs.read :=
+  | admin -> (
+    let dir := "${admin}/logs";
+    match fs.read_dir dir with
+      | ok entries -> fs.entries log_entry true entries
+      | err _      -> ownership.absent dir
+  )
+
+let log_entry : bool -> fs.file_type -> str -> bool :=
+  | true fs.file "HEAD" -> true
+  | _ _ _               -> false
+
+let registered :
+  ref repository -> ref tree -> ref ownership.status ->
+    () / process, async, fail string :=
+  | repo t state -> (
+    let checked :=
+      git.at t.root
+        |> args
+          "rev-parse --path-format=absolute --git-common-dir --absolute-git-dir --show-toplevel HEAD --symbolic-full-name HEAD"
+        |> git.read;
+    require (
+      same
+        checked
+        "${repo.common}\n${state.admin}\n${t.root}\n${t.head}\nrefs/heads/${t.branch}\n"
+    ) "Inconsistent worktree registration."
+  )
+
+let ancestry : ref tree -> ref string -> string / process, async, fail string :=
+  | t base_id -> (
+    let test :=
+      git.git ()
+        |> args "merge-base --is-ancestor"
+        |> arg t.head
+        |> arg base_id
+        |> git.run;
+    match test.status with
+      | 0 -> ""
+      | 1 -> "unmerged"
+      | _ -> "unknown-ancestry"
+  )
+
+// Lowercase tags hide assume-unchanged paths. Sparse entries and gitlinks also
+// need checks beyond what a clean status can establish.
+let safe_entry : bool -> str -> bool :=
+  | false _     -> false
+  | true record ->
+    text.equal record ""
+      ∨ text.starts "H 100644 " record
+      ∨ text.starts "H 100755 " record
+      ∨ text.starts "H 120000 " record
+
+let index : ref tree -> bool / process, async, fail string :=
+  | t -> (
+    let data :=
+      git.at t.root
+        |> args "ls-files --stage -v -z"
+        |> git.read;
+    text.split "\u{0}" safe_entry true (string.view data)
+  )
+
+let change : string -> str -> string :=
+  | before field when text.equal field "" -> before
+  | before field -> (
+    let reason : string := match text.starts "!! " field with
+      | true -> "ignored"
+      | false when text.starts "?? " field -> "untracked"
+      | false -> "dirty";
+    removal.because (
+      ¬(text.has (string.view reason) (string.view before))
+    ) reason before
+  )
+
+let status : ref tree -> string / process, async, fail string :=
+  | t -> (
+    let raw :=
+      git.at t.root
+        |> args
+          "-c core.fileMode=true -c core.ignoreStat=false -c core.trustctime=true -c core.checkStat=default"
+        |> args
+          "status --porcelain=v1 --branch -z --no-renames --ignored=matching --untracked-files=all --ignore-submodules=none"
+        |> git.read;
+    let data := string.view raw;
+    require (text.ends "\u{0}" data) "Incomplete status.";
+    match text.cut "\u{0}" data with
+      | some (header, rest) when text.starts "## " header ->
+        text.split "\u{0}" change "" rest
+      | _ -> fail "Missing branch header."
+  )
+
+let contents : ref tree -> string / async, process, fail string :=
+  | t -> match index t with
+    | false -> "unsafe-index"
+    | true  -> (
+      let changes := status t;
+      match same changes "" ∧ git.nested t.root true with
+        | true  -> "nested-repository"
+        | false -> changes
+    )
+
+let idle :
+  ref tree -> ref ownership.status ->
+    string / process, async, alloc, fail oom, fail string, diverge :=
+  | t state -> (
+    let busy := usage.busy t state;
+    match same busy "" with
+      | false -> busy
+      | true  -> contents t
+  )
+
+// Status can run a clean filter. Check the live registration again after it returns.
+let unchanged :
+  ref repository -> ref tree -> ref ownership.status ->
+    string / async, process, fs.read, fail string :=
+  | repo t previous -> (
+    let current := ownership.inspect repo t;
+    require (
+      current.managed ∧ same current.admin previous.admin
+    ) "Ownership changed during inspection.";
+    match current.protected with
+      | true  -> "protected"
+      | false -> (
+        registered repo t current;
+        require (ready current.admin) "The worktree is no longer idle.";
+        ""
+      )
+  )
+
+let clean :
+  ref repository -> ref tree -> ref ownership.status ->
+    string / process, async, fs.read, alloc, fail oom, fail string, diverge :=
+  | repo t state -> (
+    let reason := idle t state;
+    match same reason "" with
+      | true  -> unchanged repo t state
+      | false -> reason
+  )
+
+let {pub} basis := (
+  | history
+  | merged_pull_request
+)
+
+let integrated :
+  ref tree -> ref string -> basis -> string / async, process, fail string :=
+  | t base_id history -> ancestry t base_id
+  | t expected merged_pull_request when same t.head expected -> ""
+  | _ _ merged_pull_request -> "different-head"
+
+let assess :
+  ref repository -> ref tree -> ref ownership.status -> ref string -> basis ->
+    string / process, async, fs.read, alloc, fail oom, fail string, diverge :=
+  | repo t state base_id basis -> (
+    registered repo t state;
+    let history := integrated t base_id basis;
+    match same history "" with
+      | false -> history
+      | true  -> (
+        match ready state.admin with
+          | false -> "operation-or-unknown-metadata"
+          | true  -> clean repo t state
+      )
+  )
+
+let {pub} evaluate :
+  ref repository -> ref tree -> ref ownership.status -> ref string -> basis ->
+    string / process, async, fs.read, alloc, fail oom, diverge :=
+  | repo t state base_id basis -> (
+    let verdict := with attempt string
+      assess repo t state base_id basis;
+    match verdict with
+      | ok reasons -> reasons
+      | err _      -> "unknown"
+  )

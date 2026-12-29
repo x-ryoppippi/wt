@@ -1,0 +1,63 @@
+let env.core.(
+  bool.(true, false),
+  effect.(attempt, diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  result.(ok, err),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, host.(arguments, exit, failure, success, warn), list.(list, cons, nil))
+let env.(removal, columns, guards, inventory, output, ownership, usage)
+let env.git.(require, same)
+let env.inventory.(repository, tree)
+
+let assess :
+  ref repository -> ref tree -> ref ownership.status -> ref string ->
+    string / process, async, fs.read, alloc, fail oom, diverge, fail string :=
+  | repo t state head -> (
+    let blocked := removal.protection repo t state "" head;
+    match same blocked "" with
+      | false -> blocked
+      | true  -> (
+        let metrics := usage.measure (usage.timestamp ()) t state;
+        match usage.known metrics with
+          | false -> "unknown-metrics"
+          | true  -> guards.evaluate repo t state head guards.merged_pull_request
+      )
+  )
+
+let check :
+  ref string -> ref string -> ref string -> ref string ->
+    () / async, process, io, fs.read, alloc, fail oom, diverge, fail string :=
+  | root admin name head -> (
+    let repo  := inventory.load ();
+    let t     := inventory.find repo root;
+    let state := ownership.inspect repo t;
+    require (
+      same t.root root ∧ same state.admin admin ∧ same t.branch name ∧ same t.head head
+    ) "The checkout has changed.";
+    let reasons := assess repo t state head;
+    output.write "checked ${head} ${reasons}."
+  )
+
+let inspect :
+  list string ->
+    () / async, process, io, fs.read, alloc, fail oom, diverge, fail string :=
+  | cons (root, cons (admin, details)) -> (
+    let (name, revision) := columns.take details;
+    check root admin name (columns.last revision)
+  )
+  | _                                  -> fail "Expected a worktree registration."
+
+let main : () -> exit / async, process, io, fs.read, alloc, fail oom, diverge :=
+  | () -> (
+    let result := with attempt string
+      inspect (arguments ());
+    match result with
+      | ok _    -> success
+      | err why -> (
+        warn "worktree poi: ${why}";
+        failure 1
+      )
+  )

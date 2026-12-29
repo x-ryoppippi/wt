@@ -1,0 +1,110 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  result.(err, ok),
+  task.(async),
+  text.(string),
+)
+let env.std.(host.(arguments, exit, failure, success, warn), list.(list, cons, nil))
+let env.(git, github, output, remotes)
+let env.git.(require, same)
+
+let target := (
+  name   : string,
+  head   : string,
+  source : string,
+)
+
+let verdict := (
+  state    : string,
+  label    : string := "",
+  evidence : string := "",
+)
+
+let keep : string -> verdict :=
+  | reason -> verdict (state := reason,)
+
+let decide : ref target -> ref string -> ref github.pull -> verdict :=
+  | _ _ pr when same pr.count "0"    -> keep "no-pull-request"
+  | _ _ pr when ¬(same pr.count "1") -> keep "multiple-pull-requests"
+  | t repo pr
+    when ¬(same pr.base repo ∧ same pr.source t.source ∧ same pr.branch t.name) ->
+      keep "different-source"
+  | _ _ pr when same pr.state "OPEN"         -> keep "open"
+  | t _ pr when ¬(same pr.head t.head)       -> keep "different-head"
+  | _ _ pr when ¬(github.positive pr.number) -> keep "unknown-pull-request"
+  | t repo pr -> (
+    let label := "${repo}#${pr.number}";
+    let stamp := "${t.source}:${label}:${pr.head}:${pr.state}";
+    match string.view pr.state with
+      | "MERGED" -> verdict (state := "merged", label := label, evidence := stamp)
+      | "CLOSED" -> verdict (state := "closed", label := label, evidence := stamp)
+      | _        -> keep "unknown-state"
+  )
+
+let inspect :
+  ref target -> ref string -> verdict / async, process, alloc, fail oom, fail string :=
+  | t repo -> (
+    let info := github.fetch repo t.name;
+    match same info.default t.name with
+      | true -> keep "default-branch"
+      | false
+        when same repo t.source ∧ ¬(same info.current "-" ∨ same info.current t.head) ->
+          keep "remote-advanced"
+      | false -> decide t repo info.pr
+  )
+
+let combine : verdict -> verdict -> verdict :=
+  | previous next when same previous.state "no-pull-request" -> next
+  | previous next when same next.state     "no-pull-request" -> previous
+  | previous next when same previous.state "open" ∨ same next.state "open" ->
+    keep "open"
+  | _ _ -> keep "multiple-pull-requests"
+
+let collect :
+  ref target -> ref (list remotes.remote) -> verdict ->
+    verdict / async, process, alloc, fail oom, fail string :=
+  | _ nil previous -> previous
+  | t (cons (r, rest)) previous -> (
+    let next := inspect t r.slug;
+    collect t rest (combine previous next)
+  )
+
+let lookup :
+  string -> string -> bool -> verdict / async, process, alloc, fail oom, fail string :=
+  | name head deep -> (
+    let repos  := remotes.load deep;
+    let source := remotes.source name repos;
+    match same source "" with
+      | true  -> keep "unknown-source"
+      | false -> (
+        let t      := target (name := name, head := head, source := source);
+        let result := collect t repos (keep "no-pull-request");
+        match same result.evidence "" with
+          | true  -> ()
+          | false -> remotes.confirm deep repos t.name t.source;
+        result
+      )
+  )
+
+let run : list string -> () / async, process, io, alloc, fail oom, fail string :=
+  | cons (name, cons (head, cons (mode, nil))) -> (
+    require (same mode "quick" ∨ same mode "deep") "Unknown scan mode.";
+    let result := lookup name head (same mode "deep");
+    output.write "${result.state}\t${result.label}\t${result.evidence}\tend"
+  )
+  | _                                          -> fail "Invalid lookup arguments."
+
+let main : () -> exit / async, process, io, alloc, fail oom :=
+  | () -> (
+    let result := with attempt string
+      run (arguments ());
+    match result with
+      | ok _    -> success
+      | err why -> (
+        warn "worktree poi: ${why}";
+        failure 1
+      )
+  )

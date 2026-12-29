@@ -1,0 +1,166 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, mut, ref),
+  option.(none, some, option),
+  result.(err, ok),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(fs, fs.path, list, list.(cons, list, nil), text)
+let env.git.(args, git, one, read, require, same)
+
+let {pub} tree := (
+  root     : string,
+  head     : string := "",
+  branch   : string := "",
+  primary  : bool   := false,
+  bare     : bool   := false,
+  detached : bool   := false,
+  locked   : bool   := false,
+  prunable : bool   := false,
+  unknown  : bool   := false,
+)
+
+let {pub} repository := (
+  common  : string,
+  current : string,
+  trees   : list tree,
+)
+
+let {pub} load : () -> repository / alloc, fail oom, fail string, async, process :=
+  | () -> (
+    let common :=
+      git ()
+        |> args "rev-parse --path-format=absolute --git-common-dir"
+        |> one;
+    let raw :=
+      git ()
+        |> args "worktree list --porcelain -z"
+        |> read;
+    let trees   := parse (string.view raw);
+    let current := here common trees;
+    repository (common := common, current := current, trees := trees)
+  )
+
+let {pub} refresh :
+  ref repository -> repository / alloc, fail oom, fail string, async, process :=
+  | previous -> (
+    let repo := load ();
+    require (
+      same previous.common repo.common ∧ same previous.current repo.current
+    ) "The repository has changed.";
+    repo
+  )
+
+let here : ref string -> ref (list tree) -> string / async, process, fail string :=
+  | common (cons (first, _)) when first.bare -> (
+    let dir :=
+      git ()
+        |> args "rev-parse --absolute-git-dir"
+        |> one;
+    match same dir common with
+      | true  -> "${common}"
+      | false -> top ()
+  )
+  | _ _ -> top ()
+
+let top : () -> string / async, process, fail string :=
+  | () ->
+    git ()
+      |> args "rev-parse --show-toplevel"
+      |> one
+
+let parse : str -> list tree / alloc, fail oom, fail string :=
+  | raw -> match text.drop_end "\u{0}\u{0}" raw with
+    | none      -> fail "Incomplete Git worktree inventory."
+    | some body -> text.split "\u{0}\u{0}" record nil body |> list.reverse
+
+let record : list tree -> str -> list tree / alloc, fail oom, fail string :=
+  | done block -> (
+    let first := match ref done with
+      | nil -> true
+      | _   -> false;
+    let (header, fields) := match text.cut "\u{0}" block with
+      | some pair -> pair
+      | none      -> fail "Missing worktree fields.";
+    let root := match text.drop_start "worktree " header with
+      | some dir when text.starts "/" dir -> "${dir}"
+      | _                                 -> fail "Missing absolute worktree path.";
+    let item := tree (root := root, primary := first);
+    cons (text.split "\u{0}" field item fields, done)
+  )
+
+let field : tree -> str -> tree :=
+  | item part -> (
+    let t := mut item;
+    let (key, value) := match text.cut " " part with
+      | some pair -> pair
+      | none      -> (part, "");
+    match key with
+      | "HEAD" when same t.head ""     -> (
+        t.head := "${value}";
+      )
+      | "branch" when same t.branch "" -> (
+        match text.drop_start "refs/heads/" value with
+          | some name -> (
+            t.branch := "${name}";
+          )
+          | none -> (
+            t.unknown := true;
+          )
+      )
+      | "bare"     -> (
+        t.bare := true;
+      )
+      | "detached" -> (
+        t.detached := true;
+      )
+      | "locked"   -> (
+        t.locked := true;
+      )
+      | "prunable" -> (
+        t.prunable := true;
+      )
+      | _ -> (
+        t.unknown := true;
+      );
+    t
+  )
+
+let {pub} primary : ref {r} repository -> ref {r} tree / fail string :=
+  | repo -> match list.at 0 repo.trees with
+    | some first -> first
+    | none       -> fail "Empty Git worktree inventory."
+
+let {pub} resolve :
+  ref {r} repository -> ref string -> option (ref {r} tree) / fs.read, fail string :=
+  | repo target -> (
+    require (0 < str.len (string.view target)) "Empty worktree name.";
+    let absolute := match fs.canonicalize target with
+      | ok dir -> dir
+      | err _  -> "";
+    select repo.trees target absolute none
+  )
+
+let select :
+  ref {r} (list tree) -> ref string -> ref string -> option (ref {r} tree) ->
+    option (ref {r} tree) / fail string :=
+  | nil _ _ chosen -> chosen
+  | (cons (t, rest)) target absolute chosen -> (
+    let matches := same t.root target
+      ∨ same t.root absolute
+      ∨ same t.branch target
+      ∨ text.equal (path.name (string.view t.root)) (string.view target);
+    match (matches, chosen) with
+      | (false, _)   -> select rest target absolute chosen
+      | (true, none) -> select rest target absolute (some t)
+      | _            -> fail "Ambiguous target. Use its absolute worktree path."
+  )
+
+let {pub} find :
+  ref {r} repository -> ref string -> ref {r} tree / fs.read, fail string :=
+  | repo target -> match resolve repo target with
+    | none   -> fail "No matching Git worktree."
+    | some t -> t

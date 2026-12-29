@@ -1,0 +1,234 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  result.(ok, err),
+  option.(some, none),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, host.(with_input), list, list.(list, cons, nil), text)
+let env.(columns, git, inventory, output, ownership)
+let env.git.(git, arg, args, require, same)
+let env.inventory.(repository, tree)
+
+let validate : ref string -> () / async, process, fail string :=
+  | name -> (
+    git.check_name name;
+    require (git.exists name) "Expected an existing local branch."
+  )
+
+let set_lock : bool -> ref string -> () / async, process, io, fail string :=
+  | enable name -> (
+    let key := "branch.${name}.gh-poi-locked";
+    match enable with
+      | true  -> (
+        let _ :=
+          git ()
+            |> args "config --local --replace-all"
+            |> arg key
+            |> arg "true"
+            |> git.read;
+        output.write "Locked ${name}."
+      )
+      | false -> (
+        let replied :=
+          git ()
+            |> args "config --local --unset-all"
+            |> arg key
+            |> git.run;
+        match replied.status with
+          | 0 -> output.write "Unlocked ${name}."
+          | 5 -> output.write "No local lock for ${name}."
+          | _ -> fail "Unable to clear the branch lock."
+      )
+  )
+
+let {pub} locks : bool -> ref (list string) -> () / async, process, io, fail string :=
+  | _ nil -> fail "Supply at least one branch name."
+  | enable names -> (
+    list.each validate names;
+    list.each (set_lock enable) names
+  )
+
+let {pub} branch := (
+  name    : string,
+  head    : string,
+  active  : bool,
+  blocked : string,
+)
+
+let policy := (
+  config   : string,
+  refs     : string,
+  defaults : string,
+  busy     : bool,
+)
+
+let flags : () -> string / async, process, fail string :=
+  | () -> (
+    let found :=
+      git ()
+        |> args "config --type=bool --null --get-regexp"
+        |> arg "^branch\\..*\\.(gh-poi-locked|gh-poi-protected|deletemerged)$"
+        |> git.run;
+    match found.status with
+      | 0 -> "\u{0}${found.text}"
+      | 1 -> ""
+      | _ -> fail "Cannot read branch protection settings."
+  )
+
+let operation : ref string -> bool / fs.read :=
+  | admin ->
+    ¬(
+      ownership.absent "${admin}/HEAD.lock"
+        ∧ ownership.absent "${admin}/index.lock"
+        ∧ ownership.absent "${admin}/rebase-merge"
+        ∧ ownership.absent "${admin}/rebase-apply"
+        ∧ ownership.absent "${admin}/sequencer"
+        ∧ ownership.absent "${admin}/BISECT_START"
+        ∧ ownership.absent "${admin}/MERGE_HEAD"
+        ∧ ownership.absent "${admin}/CHERRY_PICK_HEAD"
+        ∧ ownership.absent "${admin}/REVERT_HEAD"
+    )
+
+// A rebase or bisect can detach HEAD while a branch is still in use.
+let uncertain : ref repository -> ref tree -> bool / fs.read :=
+  | _ t when t.unknown ∨ t.bare ∨ t.prunable -> true
+  | repo t when t.primary -> operation repo.common
+  | repo t -> (
+    let directory := with attempt string
+      ownership.directory repo t;
+    match directory with
+      | ok dir -> operation dir
+      | err _  -> true
+  )
+
+let default_names : () -> string / async, process, fail string :=
+  | () -> (
+    let defaults :=
+      git ()
+        |> arg "for-each-ref"
+        |> arg "--format=%(symref:lstrip=3)"
+        |> arg "refs/remotes/*/HEAD"
+        |> git.read;
+    let normal := git.setting "init.defaultBranch" "main";
+    "\nmain\nmaster\n${normal}\n${defaults}"
+  )
+
+let local_refs : () -> string / process, async, fail string :=
+  | () ->
+    git ()
+      |> arg "for-each-ref"
+      |> arg
+        "--format=%(refname:lstrip=2)%09%(objectname)%09%(objecttype)%09%(symref)%09%(if)%(worktreepath)%(then)active%(else)free%(end)"
+      |> arg "refs/heads"
+      |> git.read
+
+let policies : ref repository -> policy / async, process, fs.read, fail string :=
+  | repo -> (
+    let busy := list.any (uncertain repo) repo.trees;
+    policy (
+      config   := flags (),
+      refs     := local_refs (),
+      defaults := default_names (),
+      busy     := busy
+    )
+  )
+
+let contains : ref string -> ref string -> bool :=
+  | source value -> text.has (string.view value) (string.view source)
+
+let blocked : ref policy -> ref string -> string :=
+  | p name -> (
+    let default := contains p.defaults "\n${name}\n";
+    let locked  := contains p.config   "\u{0}branch.${name}.gh-poi-locked\ntrue\u{0}";
+    let legacy  := contains p.config "\u{0}branch.${name}.gh-poi-protected\ntrue\u{0}";
+    let protected := contains p.config "\u{0}branch.${name}.deletemerged\nfalse\u{0}";
+    let target    := contains p.refs   "\trefs/heads/${name}\t";
+    match default with
+      | true              -> "default-branch"
+      | false when locked -> "locked"
+      | false when legacy ∨ protected -> "protected"
+      | false when target             -> "symbolic-target"
+      | false when p.busy             -> "git-operation-or-unknown"
+      | false -> ""
+  )
+
+let parse : ref policy -> list string -> branch / fail string :=
+  | p fields -> (
+    let (name, rest) := columns.take fields;
+    let (head, info) := columns.take rest;
+    let (kind, links) := columns.take info;
+    let (symbol, checkouts) := columns.take links;
+    let active := columns.last checkouts;
+    let why    := match same kind "commit" ∧ same symbol "" with
+      | true  -> blocked p name
+      | false -> "indirect-or-unknown-ref";
+    require (
+      same active "active" ∨ same active "free"
+    ) "Missing branch checkout state.";
+    branch (name := name, head := head, active := same active "active", blocked := why)
+  )
+
+let {pub} load :
+  ref repository ->
+    list branch / async, process, fs.read, alloc, fail oom, fail string :=
+  | repo -> (
+    let p := policies repo;
+    match same p.refs "" with
+      | true  -> nil
+      | false -> (
+        let lines := git.line "${p.refs}";
+        text.parts "\n" (
+          string.view lines
+        ) |> list.map (
+          | (line : string) -> parse p (text.parts "\t" (string.view line))
+        )
+      )
+  )
+
+let {pub} current :
+  ref repository -> ref branch ->
+    branch / async, process, fs.read, alloc, fail oom, fail string :=
+  | repo previous -> (
+    let refs := load repo;
+    match list.find (| (b : ref branch) -> same b.name previous.name) refs with
+      | some now -> (
+        require (
+          same now.head previous.head ∧ same now.blocked ""
+        ) "Branch tip or protection changed.";
+        now
+      )
+      | none     -> fail "The branch has disappeared."
+  )
+
+let verify_head : ref repository -> ref branch -> string / fs.read, fail string :=
+  | repo b -> (
+    let here := inventory.find repo repo.current;
+    require (¬(same here.branch b.name ∨ same here.head "")) "Current branch changed.";
+    match here.detached with
+      | true  -> "verify HEAD\u{0}${here.head}\u{0}"
+      | false -> "symref-verify HEAD\u{0}refs/heads/${here.branch}\u{0}"
+  )
+
+let uses : ref string -> ref tree -> bool :=
+  | name t -> same t.branch name
+
+let {pub} remove :
+  ref repository -> ref branch -> () / async, process, fs.read, fail string :=
+  | repo b -> (
+    require (¬b.active ∧ same b.blocked "") "The branch is protected.";
+    let checked := list.any (uses b.name) repo.trees;
+    require (¬checked) "The branch is checked out.";
+    let here   := verify_head repo b;
+    let change := "delete refs/heads/${b.name}\u{0}${b.head}\u{0}";
+    let data   := "start\u{0}${here}${change}prepare\u{0}commit\u{0}";
+    let _      :=
+      git ()
+        |> args "update-ref --no-deref --stdin -z"
+        |> with_input data
+        |> git.read;
+    ()
+  )

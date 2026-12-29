@@ -1,0 +1,155 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  mem.(ref),
+  option.(none, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.std.(fs, fs.path, host.(missing), text)
+let env.git.(line, require, same)
+let env.inventory.(repository, tree)
+
+let {pub} status := (
+  admin     : string := "",
+  managed   : bool   := false,
+  protected : bool   := false,
+  unknown   : bool   := false,
+)
+
+let {pub} canonical : ref string -> string / fs.read, fail string :=
+  | dir -> match fs.canonicalize dir with
+    | ok real -> real
+    | err _   -> fail "Cannot resolve worktree path."
+
+let regular : ref string -> string / fs.read, fail string :=
+  | file -> match fs.symlink_metadata file with
+    | ok info -> (
+      match info.kind with
+        | fs.file when info.size < 65536 -> (
+          match fs.read_to_string file with
+            | ok contents -> contents
+            | err _       -> fail "Cannot read worktree metadata."
+        )
+        | _                              -> fail "Unexpected worktree metadata."
+    )
+    | err _   -> fail "Missing worktree metadata."
+
+let pointer : ref string -> str -> string / fs.read, fail string :=
+  | file prefix -> (
+    let contents := line (regular file);
+    match text.drop_start prefix (string.view contents) with
+      | some target when 0 < str.len target ->
+        canonical (path.join target (path.folder (string.view file)))
+      | _                                   -> fail "Malformed worktree metadata."
+  )
+
+// Git owns the lifetime of this directory. Check both pointers before trusting any marker.
+let {pub} directory : ref repository -> ref tree -> string / fs.read, fail string :=
+  | repo t -> (
+    require (¬t.primary ∧ ¬t.bare ∧ ¬t.prunable) "A linked worktree is required.";
+    require (same (canonical t.root) t.root) "The worktree path has changed.";
+    let file     := "${t.root}/.git";
+    let admin    := pointer file "gitdir: ";
+    let parent   := path.folder (string.view admin);
+    let expected := "${repo.common}/worktrees";
+    require (text.equal parent (string.view expected)) "Unexpected worktree directory.";
+    require (
+      same (pointer "${admin}/gitdir" "") file
+    ) "The worktree backlink has changed.";
+    require (
+      same (pointer "${admin}/commondir" "") repo.common
+    ) "Wrong common directory.";
+    admin
+  )
+
+let {pub} marker : ref string -> string :=
+  | admin -> "${admin}/lyren-worktree.owner"
+
+let {pub} shield : ref string -> string :=
+  | admin -> "${admin}/lyren-worktree.protect"
+
+let {pub} identity : ref tree -> ref string -> string :=
+  | t admin -> "v1\u{0}${admin}\u{0}${t.root}\u{0}${t.branch}\u{0}"
+
+let {pub} absent : ref string -> bool / fs.read :=
+  | file -> match fs.symlink_metadata file with
+    | err missing -> true
+    | _           -> false
+
+let matches : ref string -> ref string -> bool / fs.read, fail string :=
+  | file expected -> match absent file with
+    | true  -> false
+    | false -> (
+      require (same (regular file) expected) "The ownership record has changed.";
+      true
+    )
+
+let checked : ref repository -> ref tree -> status / fs.read, fail string :=
+  | repo t -> (
+    let admin     := directory repo t;
+    let managed   := matches (marker admin) (identity t admin);
+    let protected := matches (shield admin) "protected\n";
+    status (admin := admin, managed := managed, protected := protected)
+  )
+
+let {pub} inspect : ref repository -> ref tree -> status / fs.read :=
+  | _ t when t.primary -> status ()
+  | repo t -> (
+    let observation := with attempt string
+      checked repo t;
+    match observation with
+      | ok state -> state
+      | err _    -> status (unknown := true,)
+  )
+
+let {pub} create : ref string -> ref string -> () / fs.write, fail string :=
+  | file data -> match fs.create_new_text file data with
+    | ok _  -> ()
+    | err _ ->
+      fail "Cannot create an exclusive record. Check permissions and existing locks."
+
+let {pub} forget : ref string -> () / fs.write, fail string :=
+  | file -> match fs.remove_file file with
+    | ok _  -> ()
+    | err _ -> fail "Cannot remove the record."
+
+let {pub} set :
+  ref repository -> ref tree -> bool -> bool -> () / fs.read, fs.write, fail string :=
+  | repo t protection enable -> (
+    require (¬t.unknown) "Unknown Git worktree state.";
+    let admin := directory repo t;
+    let (file, data) := match protection with
+      | true  -> (shield admin, "protected\n")
+      | false -> (marker admin, identity t admin);
+    let active := matches file data;
+    match (active, enable) with
+      | (false, true) -> create file data
+      | (true, false) -> forget file
+      | _             -> ()
+  )
+
+let {pub} verify_lock :
+  ref repository -> ref tree -> ref string -> () / fs.read, fail string :=
+  | repo t reason -> (
+    let admin := directory repo t;
+    let lock  := regular "${admin}/locked";
+    require (
+      t.locked ∧ same lock "${reason}\n"
+    ) "Registration changed. Leaving the worktree untouched."
+  )
+
+let {pub} lock : ref repository -> string / fs.write, fail string :=
+  | repo -> (
+    let file := "${repo.common}/lyren-worktree.lock";
+    create file "An operation is in progress.\n";
+    file
+  )
+
+let {pub} release : ref string -> result () string -> () / fs.write, fail string :=
+  | file result -> (
+    forget file;
+    match result with
+      | err why -> fail why
+      | ok _    -> ()
+  )

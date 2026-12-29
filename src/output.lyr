@@ -1,0 +1,115 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  option.(some, none),
+  result.(err, ok),
+  text.(string),
+)
+let env.std.(encoding.json, text.builder, fs, host, list, text)
+let env.git.(require, same)
+let env.inventory.(repository, tree)
+let env.ownership
+
+let {pub} write : ref string -> () / io, fail string :=
+  | data -> match host.print "${data}\n" with
+    | ok _  -> ()
+    | err _ -> fail "Cannot write output."
+
+let {pub} quote : ref string -> string / alloc, fail oom :=
+  | value -> (
+    let room := arena 4294967295;
+    let page := mut (builder.empty_in room);
+    json.quote (string.view value) page;
+    builder.text page
+  )
+
+let {pub} flag : bool -> string :=
+  | true  -> "true"
+  | false -> "false"
+
+let {pub} fields :
+  ref repository -> ref tree -> ref ownership.status -> string / alloc, fail oom :=
+  | repo t state -> (
+    let branch := match same t.branch "" with
+      | true  -> "null"
+      | false -> quote t.branch;
+    let names :=
+      "\"path\":${quote t.root},\"branch\":${branch},\"head\":${quote t.head}";
+    let location :=
+      "\"primary\":${flag t.primary},\"current\":${flag (same repo.current t.root)}";
+    let git :=
+      "\"bare\":${flag t.bare},\"detached\":${flag t.detached},\"locked\":${flag t.locked},\"prunable\":${flag t.prunable}";
+    let owner :=
+      "\"managed\":${flag state.managed},\"protected\":${flag state.protected},\"unknown\":${flag (state.unknown ∨ t.unknown)}";
+    "${names},${location},${git},${owner}"
+  )
+
+let {pub} description :
+  ref repository -> ref tree -> ref ownership.status -> string / alloc, fail oom :=
+  | repo t state -> (
+    let mark := match same repo.current t.root with
+      | true  -> "*"
+      | false -> " ";
+    let name := match t.bare with
+      | true -> "(bare)"
+      | false when t.detached -> "(detached)"
+      | false                 -> "${t.branch}";
+    let owner := match t.primary with
+      | true -> "primary"
+      | false when state.unknown ∨ t.unknown -> "unknown"
+      | false when state.managed             -> "managed"
+      | false -> "external";
+    let lock := match t.locked with
+      | true  -> " locked"
+      | false -> "";
+    let protect := match state.protected with
+      | true  -> " protected"
+      | false -> "";
+    let stale := match t.prunable with
+      | true  -> " prunable"
+      | false -> "";
+    "${mark} ${name}  [${owner}${protect}${lock}${stale}]  ${quote t.root}"
+  )
+
+let {pub} row :
+  ref repository -> bool -> ref tree -> string / fs.read, alloc, fail oom :=
+  | repo as_json t -> (
+    let state := ownership.inspect repo t;
+    match as_json with
+      | true  -> "{${fields repo t state}}"
+      | false -> description repo t state
+  )
+
+let {pub} append : bool -> string -> string -> string :=
+  | _ before next when same before "" -> next
+  | true before next  -> "${before},${next}"
+  | false before next -> "${before}\n${next}"
+
+let {pub} rows : bool -> string -> () / io, fail string :=
+  | true body  -> write "[${body}]"
+  | false body -> write body
+
+let {pub} listing :
+  ref repository -> bool -> () / fs.read, io, alloc, fail oom, fail string :=
+  | repo as_json -> (
+    let body := list.look (
+      | (before : string) (t : ref tree) -> append as_json before (row repo as_json t)
+    ) "" repo.trees;
+    rows as_json body
+  )
+
+let {pub} line_path : ref string -> () / fail string :=
+  | dir -> (
+    let name := string.view dir;
+    require (
+      ¬(text.has "\n" name ∨ text.has "\r" name)
+    ) "Use JSON for paths containing line breaks."
+  )
+
+let {pub} path : ref string -> () / io, fail string :=
+  | dir -> (
+    line_path dir;
+    write dir
+  )

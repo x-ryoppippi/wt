@@ -1,0 +1,137 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  mem.(ref),
+  option.(none, some),
+  result.(err, ok),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(host.(command, finished, reason, tool, with_argument), process, text)
+
+let {pub} same : ref string -> ref string -> bool :=
+  | a b -> text.equal (string.view a) (string.view b)
+
+let {pub} require : bool -> string -> () / fail string :=
+  | true _        -> ()
+  | false message -> fail message
+
+let {pub} arg : ref string -> command -> command :=
+  | word cmd -> with_argument word cmd
+
+let {pub} config : ref string -> command -> command :=
+  | value cmd ->
+    cmd
+      |> arg "-c"
+      |> arg value
+
+// Only constant argument groups use this. Paths and other user input go through arg.
+let {pub} args : str -> command -> command :=
+  | words cmd -> text.words (| start word -> start |> arg "${word}") cmd words
+
+// Git commands launched by hooks can inherit a different index or repository.
+let {pub} git : () -> command :=
+  | () ->
+    tool "env"
+      |> args "-u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE"
+      |> args
+        "-u GIT_NAMESPACE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES"
+      |> args "-u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS"
+      |> args "-u GIT_SHALLOW_FILE -u GIT_GRAFT_FILE LC_ALL=C git"
+      |> args "--no-optional-locks --no-lazy-fetch --no-replace-objects"
+      |> args "-c core.fsmonitor=false -c core.untrackedCache=false"
+      |> args "-c core.hooksPath=/dev/null -c submodule.recurse=false"
+
+let {pub} at : ref string -> command :=
+  | root ->
+    git ()
+      |> arg "-C"
+      |> arg root
+
+let {pub} run : command -> finished / async, process, fail string :=
+  | cmd -> match process.output cmd with
+    | ok done   -> done
+    | err cause -> fail "Cannot run command or read its output (${reason cause})."
+
+let {pub} read : command -> string / async, process, fail string :=
+  | cmd -> (
+    let out := run cmd;
+    match out.status with
+      | 0 -> out.text
+      | n -> fail "Git failed (exit ${n})."
+  )
+
+let {pub} line : string -> string / fail string :=
+  | raw -> match text.drop_end "\n" (string.view raw) with
+    | some body -> "${body}"
+    | none      -> fail "Missing line terminator in command output."
+
+let {pub} one : command -> string / async, process, fail string :=
+  | cmd -> line (read cmd)
+
+// Git can omit nested .git entries inside otherwise clean tracked directories.
+let {pub} nested : ref string -> bool -> bool / process, async, fail string :=
+  | root checkout -> (
+    let depth : string := match checkout with
+      | true  -> "2"
+      | false -> "1";
+    let scan :=
+      tool "find"
+        |> arg "-P"
+        |> arg root
+        |> arg "-mindepth"
+        |> arg depth
+        |> args "-iname .git -print -quit"
+        |> run;
+    match scan.status with
+      | 0 -> ¬(same scan.text "")
+      | _ -> fail "Cannot check the directory for nested repositories."
+  )
+
+let {pub} setting : ref string -> ref string -> string / async, process, fail string :=
+  | name fallback -> (
+    let value :=
+      git ()
+        |> args "config --get"
+        |> arg name
+        |> run;
+    match value.status with
+      | 0 -> line value.text
+      | 1 -> "${fallback}"
+      | _ -> fail "Cannot read Git configuration."
+  )
+
+let {pub} check_name : ref string -> () / async, process, fail string :=
+  | name -> (
+    let flag := text.starts "-" (string.view name);
+    require (¬(same name "HEAD" ∨ flag)) "Invalid branch name.";
+    let _ :=
+      git ()
+        |> arg "check-ref-format"
+        |> arg "refs/heads/${name}"
+        |> read;
+    ()
+  )
+
+let {pub} revision : ref string -> string / async, process, fail string :=
+  | name ->
+    git ()
+      |> args "rev-parse --verify --quiet --end-of-options"
+      |> arg "${name}^{commit}"
+      |> one
+
+let {pub} exists : ref string -> bool / async, process, fail string :=
+  | name -> (
+    let reply :=
+      git ()
+        |> args "show-ref --verify --quiet"
+        |> arg "refs/heads/${name}"
+        |> run;
+    match reply.status with
+      | 0 -> true
+      | 1 -> false
+      | _ -> fail "Cannot check branch existence."
+  )
+
+let {pub} stop : string -> a / fail string :=
+  | message -> fail message

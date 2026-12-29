@@ -1,0 +1,102 @@
+let env.core.(
+  bool.(bool, decide_bool, true, false),
+  effect.(fail),
+  mem.(ref),
+  option.(some, none),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, fs.path, host.(tool), list, text)
+let env.(git, ownership)
+let env.git.(arg, args, one, require, same)
+let env.inventory.(repository, tree)
+
+let ignored : ref string -> ref string -> () / process, async, fail string :=
+  | root name -> (
+    let ignored :=
+      git.at root
+        |> args "check-ignore --quiet --no-index --"
+        |> arg "${name}/"
+        |> git.run;
+    require (
+      decide_bool (ignored.status = 0)
+    ) "The directory must be ignored in both checkouts.";
+    let tracked :=
+      git.at root
+        |> args "--literal-pathspecs ls-files --cached --"
+        |> arg name
+        |> git.read;
+    require (same tracked "") "The directory contains tracked files."
+  )
+
+let contains : ref string -> ref tree -> bool :=
+  | source t -> match path.below (string.view source) (string.view t.root) with
+    | none   -> false
+    | some _ -> true
+
+let visible : ref string -> () / fail string :=
+  | name -> (
+    let part := string.view name;
+    require (
+      ¬(
+        text.starts "." part
+          ∨ text.has "/" part
+          ∨ text.has "\n" part
+          ∨ text.has "\r" part
+      )
+    ) "Supply a single visible top-level directory name."
+  )
+
+let destination : ref repository -> ref tree -> () / fs.read, fail string :=
+  | repo t -> (
+    let state := ownership.inspect repo t;
+    require (
+      state.managed ∧ ¬(state.protected ∨ state.unknown)
+    ) "Use a managed and unprotected worktree.";
+    require (
+      ¬(t.primary ∨ t.locked ∨ t.unknown ∨ t.prunable ∨ t.detached ∨ t.bare)
+    ) "The checkout is unavailable.";
+    require (¬(same t.root repo.current)) "Use a different worktree."
+  )
+
+let source_path : ref repository -> ref string -> string / fs.read, fail string :=
+  | repo name -> (
+    let source := "${repo.current}/${name}";
+    require (
+      fs.is_dir source ∧ same source (ownership.canonical source)
+    ) "Use a real directory in the current checkout.";
+    let nested := list.any (| (entry : ref tree) -> contains source entry) repo.trees;
+    require (¬nested) "A source directory must not contain a worktree.";
+    source
+  )
+
+let {pub} copy :
+  ref repository -> ref tree -> ref string ->
+    () / process, async, fs.read, fail string :=
+  | repo t name -> (
+    visible name;
+    let system := one (tool "uname");
+    require (same system "Darwin") "Cloning requires macOS and APFS.";
+    destination repo t;
+    let source := source_path repo name;
+    require (ownership.absent "${t.root}/${name}") "The destination already exists.";
+    ignored repo.current name;
+    ignored t.root name;
+    require (¬(git.nested source false)) "The source contains a Git repository.";
+    clone_into source t.root name
+  )
+
+let clone_into :
+  ref string -> ref string -> ref string -> () / process, async, fail string :=
+  | source root name -> (
+    let done :=
+      tool "lyren-worktree-apfs"
+        |> arg "clone"
+        |> arg source
+        |> arg root
+        |> arg name
+        |> git.run;
+    require (
+      decide_bool (done.status = 0)
+    ) "Cannot clone the directory. Check APFS support and permissions."
+  )

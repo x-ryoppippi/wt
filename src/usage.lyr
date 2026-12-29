@@ -1,0 +1,143 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(
+  fs,
+  host.(command, finished, io_error, tool, with_input_from),
+  list.(cons, nil),
+  parse, process, text,
+)
+let env.git.(arg, args, one, require, same, stop)
+let env.inventory.(tree)
+let env.ownership
+
+let {pub} metrics := (
+  bytes         : option u64 := none,
+  private_bytes : option u64 := none,
+  seconds       : option u64 := none,
+)
+
+let decimal : str -> u64 / fail string :=
+  | input -> match parse.natural 18014398509481983 input with
+    | ok n  -> n
+    | err _ -> fail "Invalid measurement."
+
+let {pub} timestamp : () -> u64 / async, process, fail string :=
+  | () -> (
+    let raw :=
+      tool "date"
+        |> arg "+%s"
+        |> one;
+    decimal (string.view raw)
+  )
+
+let age : u64 -> ref tree -> ref ownership.status -> option u64 / fs.read :=
+  | now t state -> (
+    let file := match same state.admin "" with
+      | true  -> "${t.root}/.git"
+      | false -> "${state.admin}/logs/HEAD";
+    let data := match fs.symlink_metadata file with
+      | ok info -> ok info
+      | err _   -> fs.symlink_metadata "${t.root}/.git";
+    match data with
+      | err _   -> none
+      | ok info -> (
+        match info.modified with
+          | (stamp, _) when stamp ≤ now -> some (now - stamp)
+          | _                           -> none
+      )
+  )
+
+let size : ref string -> u64 / async, process, fail string :=
+  | root -> (
+    let value :=
+      tool "du"
+        |> arg "-sk"
+        |> arg root
+        |> one;
+    match text.cut "\t" (string.view value) with
+      | some (blocks, _) -> decimal blocks * 1024
+      | none             -> fail "Unknown directory size."
+  )
+
+// APFS private data is advisory. It never authorises deleting a checkout.
+let exclusive : ref string -> option u64 / async, process :=
+  | root -> (
+    let probe := with attempt string
+      require (same (one (tool "uname")) "Darwin") "Not on macOS."
+      let raw :=
+        tool "lyren-worktree-apfs"
+          |> arg "private-bytes"
+          |> arg root
+          |> one
+      decimal (string.view raw);
+    match probe with
+      | ok n  -> some n
+      | err _ -> none
+  )
+
+let {pub} measure :
+  u64 -> ref tree -> ref ownership.status -> metrics / fs.read, process, async :=
+  | _ t _ when t.prunable ∨ t.bare -> metrics ()
+  | now t state -> (
+    let elapsed  := age now t state;
+    let measured := with attempt string
+      size t.root;
+    match measured with
+      | ok n  ->
+        metrics (bytes := some n, private_bytes := exclusive t.root, seconds := elapsed)
+      | err _ -> metrics (seconds := elapsed,)
+  )
+
+let {pub} known : ref metrics -> bool :=
+  | (bytes := some _, private_bytes := _, seconds := some _) -> true
+  | _                                                        -> false
+
+let {pub} display : option u64 -> string :=
+  | some n -> "${n}"
+  | none   -> "null"
+
+let query : ref tree -> ref ownership.status -> command :=
+  | t state ->
+    tool "lsof"
+      |> args "-nP -Fpcf +D"
+      |> arg t.root
+      |> arg "+D"
+      |> arg state.admin
+      |> with_input_from "${t.root}/.git"
+
+// This Lyren runtime loses lsof output on macOS when capturing it directly.
+let probe :
+  command -> result finished io_error / async, process, alloc, fail oom, diverge :=
+  | cmd -> process.pipe_output (cons (cmd, cons (tool "cat", nil)))
+
+// Reading the gitfile on fd 0 gives the scan a positive control even in an idle tree.
+// lsof can return 1 for an unmatched entry in +D, including alongside real matches.
+let activity : str -> string :=
+  | records -> match text.drop_end "\nclsof\nf0\n" records with
+    | some prefix -> (
+      match text.drop_start "p" prefix with
+        | some pid -> (
+          match parse.natural 4294967295 pid with
+            | ok n when 0 < n -> ""
+            | _               -> "in-use"
+        )
+        | none     -> "unknown-usage"
+    )
+    | none when text.has "\nclsof\n" records -> "in-use"
+    | _                                      -> "unknown-usage"
+
+let {pub} busy :
+  ref tree -> ref ownership.status ->
+    string / async, process, alloc, fail oom, diverge :=
+  | t state -> match probe (query t state) with
+    | ok done when done.status < 2 -> activity (string.view done.text)
+    | _                            -> "unknown-usage"

@@ -1,0 +1,74 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  task.(async),
+  text.(string),
+)
+let env.std.(host.(tool, warn), list.(list, cons, nil), text)
+let env.(columns, git, poi_options)
+let env.git.(arg, require, same)
+let env.branches.(branch)
+
+let {pub} proof := (
+  reason   : string,
+  label    : string := "",
+  evidence : string := "",
+  eligible : bool   := false,
+)
+
+let {pub} keep : string -> proof :=
+  | reason -> proof (reason := reason,)
+
+let parse : bool -> list string -> proof / fail string :=
+  | closed (cons (reason, cons (label, rest))) -> (
+    let (stamp, footer) := columns.take rest;
+    require (same (columns.last footer) "end") "Incomplete proof.";
+    let allowed := same reason "merged" ∨ (closed ∧ same reason "closed");
+    require (
+      ¬allowed ∨ ¬(same stamp "" ∨ same label "")
+    ) "Incomplete pull request information.";
+    proof (reason := reason, label := label, evidence := stamp, eligible := allowed)
+  )
+  | _ _ -> fail "Unreadable pull request information."
+
+let find : ref branch -> ref string -> string / async, process, fail string :=
+  | b mode -> (
+    let reply :=
+      tool "lyren-worktree-lookup"
+        |> arg b.name
+        |> arg b.head
+        |> arg mode
+        |> git.run;
+    match reply.status with
+      | 0 -> git.line reply.text
+      | _ -> fail "Cannot verify pull request information. Stopping."
+  )
+
+let {pub} lookup :
+  ref poi_options.settings -> ref branch ->
+    proof / async, process, io, alloc, fail oom, fail string :=
+  | q b -> (
+    let mode : string := match q.deep with
+      | true  -> "deep"
+      | false -> "quick";
+    match q.debug with
+      | true  -> warn "worktree poi: ${mode} scan for ${b.name} at ${b.head}"
+      | false -> ();
+    let line := find b mode;
+    parse q.closed (text.parts "\t" (string.view line))
+  )
+
+let {pub} confirm :
+  ref poi_options.settings -> ref branch -> ref proof ->
+    () / async, process, io, alloc, fail oom, fail string :=
+  | q b previous -> (
+    require (
+      q.apply ∧ previous.eligible
+    ) "Deletion requires --apply and a matching pull request.";
+    let now := lookup q b;
+    require (
+      now.eligible ∧ same now.evidence previous.evidence
+    ) "Pull request information changed."
+  )

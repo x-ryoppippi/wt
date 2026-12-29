@@ -1,0 +1,103 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  task.(async),
+  text.(string),
+)
+let env.std.(fs, host.(tool), text, list.(list, cons, nil))
+let env.(removal, branches, git, inventory, ownership)
+let env.git.(arg, require, same)
+let env.inventory.(repository, tree)
+
+let {pub} checkout := (
+  root    : string := "",
+  admin   : string := "",
+  blocked : string := "",
+)
+
+let find :
+  ref {r} (list tree) -> ref string -> option (ref {r} tree) ->
+    option (ref {r} tree) / fail string :=
+  | nil _ found -> found
+  | (cons (t, rest)) name found when same t.branch name -> (
+    match found with
+      | none   -> find rest name (some t)
+      | some _ -> fail "The branch is checked out more than once."
+  )
+  | (cons (_, rest)) name found -> find rest name found
+
+let read_result : ref string -> ref string -> string / fail string :=
+  | data head -> (
+    let header  := "checked ${head} ";
+    let reasons := match text.drop_start (string.view header) (string.view data) with
+      | some tail -> tail
+      | none      -> git.stop "Inconsistent checkout inspection.";
+    match text.drop_end ".\n" reasons with
+      | some value -> "${value}"
+      | none       -> git.stop "Incomplete checkout inspection."
+  )
+
+let assess : ref tree -> ref ownership.status -> string / process, async, fail string :=
+  | t state -> (
+    let result :=
+      tool "lyren-worktree-inspect"
+        |> arg t.root
+        |> arg state.admin
+        |> arg t.branch
+        |> arg t.head
+        |> git.run;
+    match result.status with
+      | 0 -> read_result result.text t.head
+      | _ -> "unknown-checkout"
+  )
+
+let {pub} inspect :
+  ref repository -> ref branches.branch -> bool ->
+    checkout / process, async, fs.read, alloc, fail oom, diverge, fail string :=
+  | repo b enabled -> match find repo.trees b.name none with
+    | none when ¬b.active -> checkout ()
+    | none                -> checkout (blocked := "unknown-checkout",)
+    | some t when ¬enabled ∨ ¬b.active ->
+      checkout (root := "${t.root}", blocked := "checked-out")
+    | some t -> (
+      let state := ownership.inspect repo t;
+      let why   := match same t.head b.head with
+        | true  -> assess t state
+        | false -> "different-head";
+      checkout (root := "${t.root}", admin := state.admin, blocked := why)
+    )
+
+let {pub} remove :
+  ref repository -> ref branches.branch -> ref checkout ->
+    () / process, async, fs.read, alloc, fail oom, diverge, fail string :=
+  | repo b previous -> (
+    let now := inspect repo b true;
+    require (
+      b.active ∧ same now.blocked ""
+    ) "Checkout no longer eligible (${now.blocked}).";
+    require (
+      same now.root previous.root ∧ same now.admin previous.admin
+    ) "Worktree registration changed.";
+    let fresh := inventory.refresh repo;
+    finish fresh now b
+  )
+
+let finish :
+  ref repository -> ref checkout -> ref branches.branch ->
+    () / process, async, fs.read, alloc, fail oom, fail string :=
+  | fresh now b -> (
+    let t       := inventory.find fresh now.root;
+    let state   := ownership.inspect fresh t;
+    let blocked := removal.protection fresh t state "" b.head;
+    require (
+      same blocked "" ∧ same state.admin now.admin
+    ) "Checkout protection changed.";
+    let final := branches.current fresh b;
+    require (
+      final.active ∧ same t.branch final.name ∧ same t.head final.head
+    ) "The branch has changed.";
+    removal.remove t
+  )
