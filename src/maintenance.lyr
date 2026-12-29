@@ -1,4 +1,5 @@
 let env.core.(
+  bool.(true, false),
   effect.(attempt, diverge, fail),
   failure.(oom),
   mem.(alloc, ref),
@@ -6,14 +7,15 @@ let env.core.(
   task.(async),
   text.(string),
 )
-let env.std.(fs, host.(arguments, exit, failure, success, warn))
-let env.(cleanup, cli, inventory, ownership)
+let env.std.(fs, host.(arguments, exit, failure, success, warn), list.(list, cons))
+let env.(cleanup, cli, columns, inventory, ownership)
+let env.git.(require, same)
 
 let main :
   () -> exit / io, process, async, diverge, fs.read, fs.write, alloc, fail oom :=
   | () -> (
     let result := with attempt string
-      run (cli.parse (arguments ()));
+      dispatch (request (arguments ()));
     match result with
       | err why -> (
         warn "wt: ${why}";
@@ -22,19 +24,40 @@ let main :
       | ok _    -> success
   )
 
-let run :
-  cli.request ->
+let request : list string -> cli.request / fail string :=
+  | cons (mode, cons (json, rest)) -> (
+    let (target, more) := columns.take rest;
+    let (into, fields) := columns.take more;
+    let (head, tail) := columns.take fields;
+    let id    := columns.last tail;
+    let apply := same mode "--apply";
+    require (
+      same mode "--dry-run" ∨ (apply ∧ ¬(same target ""))
+    ) "Invalid cleanup request.";
+    require (same json "true" ∨ same json "false") "Invalid cleanup format.";
+    cli.request (
+      action   := cli.remove,
+      target   := target,
+      into     := into,
+      json     := same json "true",
+      apply    := apply,
+      expected := head,
+      pull     := id
+    )
+  )
+  | _                              -> fail "Invalid cleanup request."
+
+let dispatch :
+  ref cli.request ->
     () / io, process, async, diverge, fs.read, fs.write, alloc, fail oom, fail string :=
   | q -> (
     let repo := inventory.load ();
-    match q.action with
-      | cli.plan -> cleanup.plan repo q
-      | cli.remove when q.apply -> (
+    match q.apply with
+      | true  -> (
         let file   := ownership.lock repo;
         let result := with attempt string
           cleanup.apply (inventory.refresh repo) q;
         ownership.release file result
       )
-      | cli.remove -> cleanup.plan repo q
-      | _          -> fail "Expected plan or remove."
+      | false -> cleanup.plan repo q
   )

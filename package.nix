@@ -14,6 +14,7 @@
   findutils,
   lsof,
   gh,
+  withGitSubcommands ? false,
 }:
 
 let
@@ -43,7 +44,7 @@ stdenvNoCC.mkDerivation {
     runHook preBuild
     lyr build --dialect full main.lyr --out ${executable}
     lyr build --dialect full maintenance.lyr --out lyren-wt-cleanup
-    for helper in poi lookup inspect; do
+    for helper in poi lookup inspect pull admin; do
       lyr build --dialect full "$helper.lyr" --out "lyren-wt-$helper"
     done
     runHook postBuild
@@ -51,13 +52,20 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 ${executable} "$out/bin/${executable}"
-    for helper in cleanup poi lookup inspect; do
+    for helper in cleanup poi lookup inspect pull admin; do
       install -Dm755 "lyren-wt-$helper" "$out/libexec/lyren-wt-$helper"
     done
     ${lib.optionalString isDarwin ''
       install -Dm755 ${apfs} "$out/libexec/lyren-wt-apfs"
     ''}
+    install -Dm644 ${./shell/wt.fish} "$out/share/wt/init.fish"
+    ${lib.optionalString withGitSubcommands ''
+      cat ${./shell/git.fish} >> "$out/share/wt/init.fish"
+      ln -s wt "$out/bin/git-wt"
+      makeWrapper "$out/bin/wt" "$out/bin/git-wtpr" --add-flags pr
+    ''}
     wrapProgram "$out/bin/${executable}" \
+      --set WT_FISH_INIT "$out/share/wt/init.fish" \
       --prefix PATH : "$out/libexec:${lib.makeBinPath tools}${lib.optionalString isDarwin ":/usr/sbin"}" \
       --suffix PATH : "${gh}/bin"
     runHook postInstall

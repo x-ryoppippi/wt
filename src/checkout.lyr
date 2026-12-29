@@ -87,7 +87,12 @@ let display :
 let {pub} destination :
   ref repository -> ref tree -> ref cli.request ->
     () / process, async, fs.read, io, alloc, fail oom, fail string :=
-  | repo t q -> display repo t q.json (suffix repo q)
+  | repo t q -> (
+    require (
+      same q.expected "" ∨ (same t.branch q.target ∧ same t.head q.expected)
+    ) "The existing checkout differs from this pull request. Use -b to choose another branch.";
+    display repo t q.json (suffix repo q)
+  )
 
 let preflight :
   ref repository -> ref cli.request -> ref string ->
@@ -171,50 +176,69 @@ let add_command : ref string -> ref string -> command :=
           |> arg branch
   )
 
-let create :
-  ref string -> ref string -> ref string -> ref string ->
-    () / async, process, fail string :=
-  | target branch start reason -> (
+let revision :
+  ref string -> ref cli.request -> (string, string) / async, process, fail string :=
+  | branch q -> (
     git.check_name branch;
-    let exists := git.exists branch;
-    match exists with
+    match git.exists branch with
       | true  -> (
-        require (same start "") "A start point cannot reset an existing branch.";
-        let _ :=
-          add_command reason ""
-            |> arg "--"
-            |> arg target
-            |> arg branch
-            |> git.read;
-        ()
+        require (same q.start "") "A start point cannot reset an existing branch.";
+        match same q.expected "" with
+          | true  -> ()
+          | false -> (
+            let tip := git.revision "refs/heads/${branch}";
+            require (
+              same tip q.expected
+            ) "The local branch differs from this pull request. Use -b to choose another branch."
+          );
+        ("", "${branch}")
       )
       | false -> (
-        let from := match same start "" with
+        let from := match same q.start "" with
+          | true when ¬(same q.expected "") -> "${q.expected}"
           | true  -> "HEAD"
-          | false -> "${start}";
-        let commit := git.revision from;
-        let _      :=
-          add_command reason branch
-            |> arg "--"
-            |> arg target
-            |> arg commit
-            |> git.read;
-        ()
+          | false -> "${q.start}";
+        ("${branch}", git.revision from)
       )
   )
 
+let create :
+  ref string -> ref string -> ref cli.request -> ref string ->
+    () / async, process, fail string :=
+  | target branch q reason -> (
+    let (new, start) := revision branch q;
+    let _ :=
+      add_command reason new
+        |> arg "--"
+        |> arg target
+        |> arg start
+        |> git.read;
+    ()
+  )
+
 let register :
-  ref repository -> ref tree -> ref string -> ref string ->
+  ref repository -> ref tree -> ref string -> ref string -> ref cli.request ->
     () / async, process, fs.read, fs.write, fail string :=
-  | repo t branch reason -> (
+  | repo t branch reason q -> (
     require (same t.branch branch) "Unexpected branch. The checkout remains locked.";
     ownership.verify_lock repo t reason;
+    require (
+      same q.expected "" ∨ same t.head q.expected
+    ) "The pull request head changed. The checkout remains locked.";
+    match same q.pull "" with
+      | true  -> ()
+      | false -> ownership.record_pull repo t q.pull;
     ownership.set repo t false true;
     ownership.verify_lock repo t reason;
+    unlock t.root
+  )
+
+let unlock : ref string -> () / async, process, fail string :=
+  | root -> (
     let _ :=
       git ()
         |> args "worktree unlock --"
-        |> arg t.root
+        |> arg root
         |> git.read;
     ()
   )
@@ -225,14 +249,21 @@ let {pub} add :
   | repo q -> (
     let target := target_path repo q;
     let tail   := preflight repo q target;
+    install repo q target;
+    report target q.json tail
+  )
+
+let install :
+  ref repository -> ref cli.request -> ref string ->
+    () / async, process, clock, fs.read, fs.write, alloc, fail oom, fail string :=
+  | repo q target -> (
     let branch := match same q.branch "" with
       | true  -> "${q.target}"
       | false -> "${q.branch}";
     let reason := "worktree registration ${now ()}";
-    create target branch q.start reason;
+    create target branch q reason;
     let fresh := inventory.refresh repo;
-    register fresh (inventory.find fresh target) branch reason;
-    report target q.json tail
+    register fresh (inventory.find fresh target) branch reason q
   )
 
 let report :

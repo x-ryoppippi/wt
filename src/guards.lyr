@@ -42,6 +42,7 @@ let ordinary : bool -> fs.file_type -> str -> bool :=
       | "gitdir"               -> true
       | "commondir"            -> true
       | "lyren-worktree.owner" -> true
+      | "lyren-worktree.pr"    -> true
       | _                      -> false
   )
   | _ _ _ -> false

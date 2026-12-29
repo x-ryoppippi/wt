@@ -1,15 +1,16 @@
 let env.core.(
   array.(slice),
   bool.(bool, false, true),
-  effect.(fail),
+  effect.(attempt, fail),
   failure.(oom),
   mem.(alloc, ref),
   num.(u8, u32),
   option.(some, none),
+  result.(ok, err),
   task.(async),
   text.(bytes, str, string),
 )
-let env.std.(list, list.(list, cons, nil), text)
+let env.std.(list, list.(list, cons, nil), text, text.ascii)
 let env.git
 let env.git.(arg, args, git, require, same)
 
@@ -126,6 +127,37 @@ let {pub} load : bool -> list remote / async, process, alloc, fail oom, fail str
     require (0 < list.size remotes) "No GitHub remote in the scan.";
     remotes
   )
+
+let matches : ref string -> ref string -> bool / async, process :=
+  | expected name -> (
+    let result := with attempt string
+      address name false;
+    match result with
+      | ok slug -> same expected (ascii.lower (string.view slug))
+      | err _   -> false
+  )
+
+let {pub} for_pull :
+  ref string -> remote / async, process, alloc, fail oom, fail string :=
+  | expected -> (
+    let names    := configured ();
+    let selected := match same expected "" with
+      | true when list.any (| (name : ref string) -> same name "origin") names ->
+        "origin"
+      | true  -> unique names
+      | false ->
+        unique (list.filter (| (name : ref string) -> matches expected name) names);
+    let url  := address selected false;
+    let repo := ascii.lower (string.view url);
+    require (same expected "" ∨ same repo expected) "The GitHub remote changed.";
+    remote (name := selected, slug := repo)
+  )
+
+let unique : list string -> string / fail string :=
+  | cons (name, nil) -> name
+  | nil              -> fail "No remote matches this GitHub repository."
+  | _ ->
+    fail "Ambiguous GitHub remote. Specify a pull request URL or check the remotes."
 
 let choice : ref string -> string / async, process, fail string :=
   | key -> (

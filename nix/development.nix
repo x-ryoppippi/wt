@@ -44,6 +44,7 @@
           config.treefmt.build.wrapper
           config.repo-hooks.runner
           pkgs.git
+          pkgs.fish
           pkgs.gh
           pkgs.jq
           pkgs.just

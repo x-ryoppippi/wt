@@ -20,7 +20,9 @@ nix profile add github:x-ryoppippi/wt
 
 For [installation without flakes](CONTRIBUTING.md#using-the-package-definition), use `pkgs.callPackage ./package.nix { }` from this checkout.
 
-Run `wt` directly. The package leaves `git worktree` and any existing `git wt` installation untouched.
+Run `wt` directly. The default package leaves `git worktree` and any existing `git wt` installation untouched.
+
+To switch directories automatically in Fish, add `wt --init fish | source` to your Fish configuration. To also install `git-wt` and `git-wtpr` shims with Fish `git wt` and `git wtpr` integration, use the `withGit` package (`github:x-ryoppippi/wt#withGit`) or pass `{ withGitSubcommands = true; }` to `package.nix`.
 
 ## Everyday use
 
@@ -40,6 +42,7 @@ wt tidy
 | `wt list --json`             | List Git’s registered worktrees, including those created by other tools. |
 | `wt add topic main`          | Create a managed checkout for a new branch from `main`.                  |
 | `wt add review -b feature`   | Put the `feature` branch in a directory named `review`.                  |
+| `wt pr 123`                  | Fetch and open a GitHub pull request in a managed checkout.              |
 | `wt path --relative topic`   | Print the corresponding subdirectory if it exists.                       |
 | `wt manage topic`            | Opt an existing linked worktree into management.                         |
 | `wt unmanage topic`          | Keep the checkout and relinquish management.                             |
@@ -47,7 +50,22 @@ wt tidy
 | `wt plan --into main --json` | Show eligibility, reasons, estimated disk use and age.                   |
 | `wt poi --worktrees`         | Preview local branches and managed checkouts with merged pull requests.  |
 
-`ls`, `new` and `tidy` are aliases for `list`, `add` and `plan`. Paths are printed to standard output so your shell can change directory. The CLI never changes its parent shell’s directory.
+`ls`, `new` and `tidy` are aliases for `list`, `add` and `plan`. Paths are printed to standard output so your shell can change directory. The CLI never changes its parent shell’s directory directly; use `wt --init fish | source` if you want Fish to change directory for you.
+
+## Opening a pull request
+
+```sh
+wt pr 123
+wt pr https://github.com/owner/repo/pull/123 -b review
+wt pr 123 -d
+wt pr 123 -d --apply
+```
+
+`wt pr` reads pull request metadata from GitHub.com with `gh`, fetches `refs/pull/<number>/head` without modifying `FETCH_HEAD` or remote tracking branches, and verifies the fetched commit against the API response before creating a managed checkout.
+
+A bare number uses `origin` (or the sole configured remote). A pull request URL selects the matching GitHub remote. Fork pull requests and branches matching the default branch (`main`, `master` or the repository’s default branch) use `pr-<number>` unless you pass `-b`. Existing local branches and checkouts are never reset when they point at a different commit.
+
+`wt pr NUMBER|URL -d` previews removal of the checkout created for that pull request without contacting the remote Git server, and `--apply` removes the checkout while keeping the local branch. External or unrelated checkouts stay protected.
 
 ## Removing a worktree
 

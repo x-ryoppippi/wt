@@ -1,0 +1,75 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  task.(async),
+  text.(string),
+)
+let env.std.(host.(tool), text)
+let env.(cli, columns, git)
+let env.git.(arg, require, same)
+
+let {pub} usage : string := """
+  wt pr NUMBER|URL [-b BRANCH] [--basedir DIR] [--relative] [--nocd] [--json]
+  wt pr NUMBER|URL -d [--into BRANCH] [--apply] [--json]
+
+  Open the pull request at its verified head. A number uses origin or the only remote.
+  A GitHub.com URL selects a matching remote. Forks and default branches use pr-N.
+  Existing branches must match the pull request. Use -b to choose a different name.
+  Removal previews the managed checkout and always keeps the branch.
+  """
+
+let request : ref string -> ref cli.request -> string / async, process, fail string :=
+  | mode q -> (
+    let result :=
+      tool "lyren-wt-pull"
+        |> arg mode
+        |> arg q.target
+        |> arg q.branch
+        |> git.run;
+    match result.status with
+      | 0 -> git.line result.text
+      | _ -> fail "Cannot verify this pull request."
+  )
+
+let resolved := (
+  id     : string,
+  branch : string,
+  head   : string,
+)
+
+let resolve :
+  ref cli.request -> resolved / async, process, alloc, fail oom, fail string :=
+  | input -> (
+    let data := match input.action with
+      | cli.review        -> request "open"    input
+      | cli.review_remove -> request "inspect" input
+      | _                 -> git.stop "Expected wt pr.";
+    let (id, rest) := columns.take (text.parts "\t" (string.view data));
+    let (branch, fields) := columns.take rest;
+    let head := columns.last fields;
+    require (
+      ¬(same id "" ∨ same head "" ∨ same branch "")
+    ) "Incomplete pull request response.";
+    resolved (id := id, branch := branch, head := head)
+  )
+
+let {pub} prepare :
+  ref cli.request -> cli.request / async, process, alloc, fail oom, fail string :=
+  | input -> (
+    let target := resolve input;
+    let action := match input.action with
+      | cli.review -> cli.visit
+      | _          -> cli.remove;
+    cli.request (
+      action   := action,
+      target   := target.branch,
+      basedir  := "${input.basedir}",
+      into     := "${input.into}",
+      relative := input.relative,
+      json     := input.json,
+      apply    := input.apply,
+      expected := target.head,
+      pull     := target.id
+    )
+  )

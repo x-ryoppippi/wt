@@ -13,6 +13,10 @@ let {pub} action := (
   | path
   | visit
   | add
+  | review
+  | review_help
+  | review_remove
+  | init
   | clone_ignored
   | manage
   | unmanage
@@ -38,6 +42,8 @@ let {pub} request := (
   dry_run       : bool   := false,
   named         : bool   := false,
   explicit_base : bool   := false,
+  expected      : string := "",
+  pull          : string := "",
 )
 
 let {pub} parse : list string -> request / fail string :=
@@ -102,22 +108,30 @@ let branch_option : list string -> request -> request / fail string :=
   )
 
 let positional : request -> string -> request / fail string :=
+  | input word when ¬input.named -> (
+    let q := mut input;
+    q.named := true;
+    q.action := command (string.view word);
+    match q.action with
+      | visit -> (
+        q.target := word;
+      )
+      | _     -> ();
+    q
+  )
   | input word -> (
     let q := mut input;
-    match q.named with
-      | false -> (
-        q.named := true;
-        let kind := command (string.view word);
-        (
-          match kind with
-            | visit -> (
-              q.target := word;
-            )
-            | _     -> ()
-        );
-        q.action := kind;
+    match q.action with
+      | review when same word "-d" ∨ same word "--delete" -> (
+        q.action := review_remove;
       )
-      | true  -> (
+      | review when same word "--help" ∨ same word "-h"   -> (
+        q.action := review_help;
+      )
+      | review when same word "--init" ∧ same q.target "" -> (
+        q.action := init;
+      )
+      | _ -> (
         let flag := text.starts "-" (string.view word);
         require (¬flag) "Unknown option. See --help.";
         match same q.target "" with
@@ -149,6 +163,8 @@ let command : str -> action / fail string :=
   | "path"          -> path
   | "add"           -> add
   | "new"           -> add
+  | "pr"            -> review
+  | "--init"        -> init
   | "clone-ignored" -> clone_ignored
   | "manage"        -> manage
   | "unmanage"      -> unmanage
@@ -170,19 +186,22 @@ let validate : request -> request / fail string :=
   | q -> (
     let has_target := ¬(same q.target "");
     let adding     := match q.action with
-      | visit -> true
-      | add   -> true
-      | _     -> false;
+      | visit  -> true
+      | add    -> true
+      | review -> true
+      | _      -> false;
     let cleaning := match q.action with
-      | plan   -> true
-      | remove -> true
-      | _      -> false;
+      | plan          -> true
+      | remove        -> true
+      | review_remove -> true
+      | _             -> false;
     let applying := match q.action with
-      | remove -> q.apply
-      | _      -> false;
+      | remove        -> q.apply
+      | review_remove -> q.apply
+      | _             -> false;
     require (
       ¬q.apply ∨ (applying ∧ ¬q.dry_run)
-    ) "Only remove TARGET accepts --apply. Never combine it with --dry-run.";
+    ) "Use --apply only for removal. Never combine it with --dry-run.";
     require (
       cleaning ∨ ¬(q.dry_run ∨ q.explicit_base)
     ) "Use --dry-run or --into with plan or remove.";
@@ -191,11 +210,13 @@ let validate : request -> request / fail string :=
     ) "Unexpected creation arguments.";
     (
       match q.action with
-        | listing -> require (¬has_target) "list takes no target."
-        | current -> require (¬has_target) "current takes no target."
-        | help    -> require (¬has_target) "Use --help on its own."
-        | version -> require (¬has_target) "Use --version on its own."
-        | plan    -> ()
+        | listing     -> require (¬has_target) "list takes no target."
+        | current     -> require (¬has_target) "current takes no target."
+        | help        -> require (¬has_target) "Use --help on its own."
+        | review_help -> require (¬has_target) "Use wt pr --help on its own."
+        | review      -> require (has_target ∧ same q.start "") "Use wt pr NUMBER|URL."
+        | version     -> require (¬has_target) "Use --version on its own."
+        | plan        -> ()
         | clone_ignored ->
           require (
             has_target ∧ ¬(same q.directory "") ∧ ¬q.relative ∧ ¬q.json

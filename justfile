@@ -11,7 +11,7 @@ lint:
 
 # Exercise the packaged command in isolated Git repositories
 test:
-    python3 -I tests/integration.py "$(nix build --no-link --print-out-paths)/bin/wt"
+    WT_GIT_BIN="$(nix build --no-link --print-out-paths .#withGit)/bin" python3 -I tests/integration.py "$(nix build --no-link --print-out-paths)/bin/wt"
 
 # Run all flake checks, including the integration suite
 check:

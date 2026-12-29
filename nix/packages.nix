@@ -4,10 +4,11 @@
     { pkgs, ... }:
     let
       wt = pkgs.callPackage ../package.nix { };
+      withGit = wt.override { withGitSubcommands = true; };
     in
     {
       packages = {
-        inherit wt;
+        inherit wt withGit;
         inherit (wt) compiler;
         default = wt;
       };
@@ -19,7 +20,9 @@
       checks.integration =
         pkgs.runCommand "wt-integration"
           {
+            WT_GIT_BIN = "${withGit}/bin";
             nativeBuildInputs = [
+              pkgs.fish
               pkgs.gitMinimal
               pkgs.jq
               pkgs.python3

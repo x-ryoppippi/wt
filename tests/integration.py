@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 CLI = Path(sys.argv.pop(1)).resolve(strict=True)
+GIT_BIN = os.environ.get("WT_GIT_BIN")
 
 
 class GitCase(unittest.TestCase):
@@ -648,6 +649,241 @@ class Worktrees(GitCase):
             finally:
                 child.communicate(timeout=5)
         self.assertTrue(self.plan("topic")["eligible"])
+
+
+class PullRequests(GitCase):
+    def setUp(self):
+        super().setUp()
+        self.server = self.root / "server"
+        self.git("clone", "--quiet", self.repo, self.server)
+        self.git("config", "user.name", "Fixture", cwd=self.server)
+        self.git("config", "user.email", "fixture@example.invalid", cwd=self.server)
+        (self.server / "tracked").write_text("review this\n")
+        self.git("commit", "-qam", "Review", cwd=self.server)
+        self.tip = self.git("rev-parse", "HEAD", cwd=self.server)
+        self.git("update-ref", "refs/pull/12/head", self.tip, cwd=self.server)
+        self.git("remote", "add", "origin", "git@github.com:example/sample.git")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.env.update(
+            PATH=os.pathsep.join([str(self.bin), str(CLI.parent), self.env["PATH"]]),
+            GIT_ALLOW_PROTOCOL="ssh",
+            GIT_SSH_VARIANT="ssh",
+            GIT_SSH=str(self.bin / "ssh"),
+            SERVER=str(self.server),
+            RESPONSE=str(self.root / "reply"),
+            GH_PROMPT_DISABLED="1",
+        )
+        self.install(
+            "ssh",
+            """
+assert sys.argv[-2:] == ["git@github.com", "git-upload-pack 'example/sample.git'"]
+Path(os.environ["SERVER"], "connections").touch()
+os.execvp("git", ["git", "upload-pack", os.environ["SERVER"]])
+""",
+        )
+        self.install(
+            "gh",
+            """
+args = sys.argv[1:]
+assert args[0] == "api" and "repos/example/sample/pulls/12" in args
+assert args[args.index("--hostname") + 1] == "github.com"
+reply = Path(os.environ["RESPONSE"])
+reply.with_suffix(".queried").touch()
+os.execvp("jq", ["jq", "-r", args[args.index("--jq") + 1], str(reply)])
+""",
+        )
+        self.reply()
+
+    def install(self, name, body):
+        binary = self.bin / name
+        binary.write_text(
+            f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n{body}"
+        )
+        binary.chmod(0o755)
+
+    def reply(
+        self, branch="feature/demo", source="example/sample", head=None, number=12
+    ):
+        payload = {
+            "number": number,
+            "head": {
+                "ref": branch,
+                "sha": head or self.tip,
+                "repo": {"full_name": source},
+            },
+            "base": {
+                "repo": {"full_name": "example/sample", "default_branch": "stable"}
+            },
+        }
+        (self.root / "reply").write_text(json.dumps(payload))
+
+    def test_open_by_number_then_url(self):
+        fetch_head = self.repo / ".git" / "FETCH_HEAD"
+        fetch_head.write_text("keep this\n")
+        path = self.repo / ".wt" / "feature" / "demo"
+        self.assertEqual(self.cli("pr", "--nocd", "12"), str(path))
+        self.assertEqual((path / "tracked").read_text(), "review this\n")
+        url = "https://github.com/example/sample/pull/12"
+        row = json.loads(self.cli("pr", url, "--json"))
+        self.assertTrue(row["managed"])
+        self.assertEqual(row["path"], str(path))
+        self.assertEqual(row["branch"], "feature/demo")
+        self.assertEqual(row["head"], self.tip)
+        self.assertEqual(fetch_head.read_text(), "keep this\n")
+        self.assertEqual(self.git("for-each-ref", "refs/remotes", "refs/tags"), "")
+
+    def test_remove_by_number_keeps_the_branch_and_never_fetches(self):
+        path = Path(self.cli("pr", "12"))
+        self.git("merge", "--ff-only", self.tip)
+        connections = self.server / "connections"
+        connections.unlink()
+        self.assertTrue(json.loads(self.cli("pr", "12", "-d", "--json"))[0]["eligible"])
+        self.assertTrue(path.is_dir())
+        (path / "cache").mkdir()
+        (path / "cache" / "local").write_text("private")
+        self.cli("pr", "12", "-d", "--apply", ok=False)
+        self.assertEqual((path / "cache" / "local").read_text(), "private")
+        (path / "cache" / "local").unlink()
+        (path / "cache").rmdir()
+        self.cli("pr", "12", "-D", ok=False)
+        self.cli("pr", "12", "-d", "--apply")
+        self.assertFalse(connections.exists())
+        self.assertFalse(path.exists())
+        self.assertEqual(self.git("rev-parse", "feature/demo"), self.tip)
+
+    def test_no_ownership_by_branch_and_commit_alone(self):
+        self.git("fetch", "origin", "refs/pull/12/head")
+        self.git("merge", "--ff-only", self.tip)
+        path = Path(self.cli("add", "feature/demo"))
+        self.assertEqual(self.cli("pr", "12"), str(path))
+        self.cli("pr", "12", "-d", "--apply", ok=False)
+        self.assertTrue(path.is_dir())
+
+    def test_url_selects_the_matching_remote(self):
+        self.git("remote", "rename", "origin", "team")
+        self.git("remote", "add", "origin", "https://github.com/another/sample.git")
+        link = "https://github.com/Example/Sample/pull/12/#issuecomment-1"
+        self.assertEqual(
+            self.cli("pr", link), str(self.repo / ".wt" / "feature" / "demo")
+        )
+
+    @unittest.skipUnless(GIT_BIN, "The optional Git commands are not installed")
+    def test_git_and_fish_entry_points(self):
+        commands = Path(GIT_BIN)
+        for name in ("wt", "git-wt", "git-wtpr"):
+            self.assertTrue((commands / name).is_file(), name)
+        self.env["PATH"] = os.pathsep.join([GIT_BIN, self.env["PATH"]])
+        branch = self.repo / ".wt" / "topic"
+        review = self.repo / ".wt" / "feature" / "demo"
+        self.assertEqual(self.git("wt", "--nocd", "topic"), str(branch))
+        self.assertEqual(self.git("wtpr", "--nocd", "12"), str(review))
+        self.assertEqual(self.git("wt", "pr", "12"), str(review))
+        self.assertIn("wt pr", self.git("wtpr", "-h"))
+        script = """
+wt --init fish | source
+wt --init fish | source
+git wt topic; or exit 1
+pwd -P
+git wtpr 12; or exit 1
+pwd -P
+wt --nocd topic; or exit 1
+pwd -P
+wt path main; or exit 1
+pwd -P
+wt topic --json >/dev/null; or exit 1
+pwd -P
+wt main; or exit 1
+pwd -P
+git wt -D topic; and exit 1
+git wt -d topic >/dev/null; or exit 1
+test -d .wt/topic; or exit 1
+git status --short >/dev/null; or exit 1
+"""
+        result = self.invoke("fish", "--no-config", "-c", script)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            list(
+                map(
+                    str,
+                    [
+                        branch,
+                        review,
+                        branch,
+                        review,
+                        self.repo,
+                        review,
+                        review,
+                        self.repo,
+                    ],
+                )
+            ),
+        )
+
+    def test_different_local_tip_is_never_reset(self):
+        other = self.external("feature/demo")
+        (other / "dirty").write_text("mine")
+        self.cli("pr", "12", ok=False)
+        self.assertEqual(
+            self.git("rev-parse", "feature/demo"), self.git("rev-parse", "main")
+        )
+        self.assertEqual((other / "dirty").read_text(), "mine")
+        review = self.root / "reviews here" / "separate"
+        result = self.cli("pr", "12", "-b", "separate", "--basedir", "../reviews here")
+        self.assertEqual(result, str(review))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=review), self.tip)
+
+    def test_existing_external_checkout_is_only_visited(self):
+        self.git("fetch", "origin", "refs/pull/12/head")
+        other = self.external("feature/demo")
+        self.git("merge", "--ff-only", self.tip, cwd=other)
+        row = json.loads(self.cli("pr", "12", "--json"))
+        self.assertEqual(row["path"], str(other))
+        self.assertFalse(row["managed"])
+        self.cli("pr", "12", "-d", "--apply", ok=False)
+        self.assertTrue(other.is_dir())
+
+    def test_forks_and_default_branches_get_a_separate_name(self):
+        original = self.git("rev-parse", "main")
+        for name, source in [
+            ("main", "example/sample"),
+            ("master", "example/sample"),
+            ("stable", "example/sample"),
+            ("topic", "fork/sample"),
+        ]:
+            with self.subTest(branch=name, source=source):
+                self.reply(name, source)
+                row = json.loads(self.cli("pr", "12", "--json"))
+                self.assertEqual(row["branch"], "pr-12")
+                self.assertEqual(self.git("rev-parse", "main"), original)
+
+    def test_reject_foreign_or_invalid_requests_before_contact(self):
+        for target in [
+            "0",
+            "-4",
+            "12x",
+            "12/head",
+            "https://github.com/other/sample/pull/12",
+            "https://not-github.invalid/example/sample/pull/12",
+        ]:
+            with self.subTest(target=target):
+                self.cli("pr", target, ok=False)
+        self.assertFalse((self.root / "reply.queried").exists())
+        self.assertFalse((self.server / "connections").exists())
+        self.assertEqual(len(json.loads(self.cli("--json"))), 1)
+
+    def test_stale_or_invalid_response_creates_nothing(self):
+        for values in [
+            {"head": self.git("rev-parse", "HEAD")},
+            {"head": "HEAD"},
+            {"branch": "../../elsewhere"},
+            {"number": 13},
+        ]:
+            with self.subTest(values=values):
+                self.reply(**values)
+                self.cli("pr", "12", ok=False)
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
+        self.assertFalse((self.repo / ".wt").exists())
 
 
 FAKE_GH = r"""

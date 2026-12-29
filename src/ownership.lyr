@@ -69,6 +69,22 @@ let {pub} marker : ref string -> string :=
 let {pub} shield : ref string -> string :=
   | admin -> "${admin}/lyren-worktree.protect"
 
+let {pub} record_pull :
+  ref repository -> ref tree -> ref string -> () / fs.read, fs.write, fail string :=
+  | repo t id -> (
+    let admin := directory repo t;
+    create "${admin}/lyren-worktree.pr" "${identity t admin}${id}\n"
+  )
+
+let {pub} check_pull :
+  ref repository -> ref tree -> ref string -> () / fs.read, fail string :=
+  | repo t id -> (
+    let admin := directory repo t;
+    require (
+      matches "${admin}/lyren-worktree.pr" "${identity t admin}${id}\n"
+    ) "This checkout was not created for this pull request."
+  )
+
 let {pub} identity : ref tree -> ref string -> string :=
   | t admin -> "v1\u{0}${admin}\u{0}${t.root}\u{0}${t.branch}\u{0}"
 

@@ -1,0 +1,192 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(some, none),
+  result.(ok, err),
+  task.(async),
+  text.(str, string),
+)
+let env.std.(
+  host.(arguments, exit, success, failure, tool, warn),
+  list.(list, cons, nil),
+  parse, text, text.ascii,
+)
+let env.(columns, git, remotes, output)
+let env.git.(arg, args, require, same)
+
+let projection : string := """
+  if (.number | type) != "number" or
+     (.head.ref | type) != "string" or
+     (.head.sha | type) != "string" or
+     (.head.sha | test("^[0-9a-f]{40}([0-9a-f]{24})?$") | not) or
+     (.head.repo.full_name | type) != "string" or
+     (.base.repo.full_name | type) != "string" or
+     (.base.repo.default_branch | type) != "string"
+  then "invalid"
+  else [.number, (.base.repo.full_name | ascii_downcase),
+        (.head.repo.full_name | ascii_downcase), .head.ref, .head.sha,
+        .base.repo.default_branch] | @tsv
+  end
+  """
+
+let number : str -> string / fail string :=
+  | value -> match parse.natural 2147483647 value with
+    | ok n when 0 < n -> "${n}"
+    | _ ->
+      fail "Expected a positive pull request number or a GitHub.com pull request URL."
+
+let before : str -> str -> str :=
+  | separator raw -> match text.cut separator raw with
+    | some (left, _) -> left
+    | none           -> raw
+
+let identify : ref string -> (string, string) / fail string :=
+  | input -> (
+    let target := string.view input;
+    match text.drop_start "https://github.com/" target with
+      | none -> ("", number target)
+      | some path -> (
+        match text.cut "/pull/" (before "?" (before "#" path)) with
+          | some (repo, id) -> (
+            require (0 < str.len repo) "Missing repository name.";
+            let digits := match text.drop_end "/" id with
+              | some value -> value
+              | none       -> id;
+            (ascii.lower repo, number digits)
+          )
+          | none -> fail "Expected a GitHub pull request URL."
+      )
+  )
+
+let details := (
+  source  : string,
+  branch  : string,
+  head    : string,
+  default : string,
+)
+
+let decode :
+  ref string -> ref string -> list string -> details / async, process, fail string :=
+  | repo number fields -> (
+    let (id, a) := columns.take fields;
+    let (base, b) := columns.take a;
+    let (source, c) := columns.take b;
+    let (branch, d) := columns.take c;
+    let (head, e) := columns.take d;
+    let default := columns.last e;
+    require (
+      same number id ∧ same base repo ∧ ¬(same source "")
+    ) "Unexpected pull request identity.";
+    git.check_name branch;
+    git.check_name default;
+    details (source := source, branch := branch, head := head, default := default)
+  )
+
+let request :
+  ref remotes.remote -> ref string -> string / async, process, fail string :=
+  | remote number -> (
+    let result :=
+      tool "gh"
+        |> args "api --hostname github.com"
+        |> arg "repos/${remote.slug}/pulls/${number}"
+        |> arg "--jq"
+        |> arg projection
+        |> git.run;
+    require (
+      decide_bool (result.status = 0)
+    ) "Cannot read this pull request. Check the number and gh authentication.";
+    git.line result.text
+  )
+
+let query :
+  ref remotes.remote -> ref string ->
+    details / async, process, alloc, fail oom, fail string :=
+  | remote number -> (
+    let line := request remote number;
+    require (¬(text.has "\n" (string.view line))) "Unexpected pull request response.";
+    decode remote.slug number (text.parts "\t" (string.view line))
+  )
+
+let protected : ref string -> ref string -> bool :=
+  | name default -> same name default ∨ same name "main" ∨ same name "master"
+
+let choose :
+  ref remotes.remote -> ref string -> ref details -> ref string ->
+    string / async, process, fail string :=
+  | remote number info custom -> (
+    let branch := match same custom "" with
+      | false -> "${custom}"
+      | true
+        when protected info.branch info.default ∨ ¬(same remote.slug info.source) ->
+          "pr-${number}"
+      | true -> "${info.branch}";
+    git.check_name branch;
+    require (¬(protected branch info.default)) "Choose a non-default branch with -b.";
+    branch
+  )
+
+let fetch :
+  ref remotes.remote -> ref string -> ref string -> () / async, process, fail string :=
+  | remote number head -> (
+    let name := "refs/pull/${number}/head";
+    let _    :=
+      git.git ()
+        |> args
+          "fetch --no-tags --no-write-fetch-head --no-prune --no-recurse-submodules"
+        |> args "--no-auto-maintenance --refmap= --"
+        |> arg remote.name
+        |> arg name
+        |> git.read;
+    verify remote.name name head
+  )
+
+let verify :
+  ref string -> ref string -> ref string -> () / async, process, fail string :=
+  | remote name head -> (
+    let actual :=
+      git.git ()
+        |> args "ls-remote --refs --exit-code --"
+        |> arg remote
+        |> arg name
+        |> git.one;
+    require (
+      same actual "${head}\t${name}" ∧ same (git.revision head) head
+    ) "The pull request head changed or could not be verified."
+  )
+
+let run : list string -> () / io, async, process, alloc, fail oom, fail string :=
+  | cons (mode, cons (input, cons (custom, nil))) -> resolve mode input custom
+  | _ -> fail "Invalid pull request arguments."
+
+let resolve :
+  ref string -> ref string -> ref string ->
+    () / io, async, process, alloc, fail oom, fail string :=
+  | mode input custom -> (
+    let (slug, number) := identify input;
+    let remote := remotes.for_pull slug;
+    let info   := query remote number;
+    let branch := choose remote number info custom;
+    let now    := remotes.for_pull slug;
+    require (
+      same remote.name now.name ∧ same remote.slug now.slug
+    ) "The GitHub remote changed.";
+    match string.view mode with
+      | "open"    -> fetch remote number info.head
+      | "inspect" -> ()
+      | _         -> fail "Invalid pull request operation.";
+    output.write "${remote.slug}#${number}\t${branch}\t${info.head}"
+  )
+
+let main : () -> exit / io, async, process, alloc, fail oom :=
+  | () -> (
+    let result := with attempt string
+      run (arguments ());
+    match result with
+      | ok _    -> success
+      | err why -> (
+        warn "wt pr: ${why}";
+        failure 1
+      )
+  )

@@ -1,5 +1,5 @@
 let env.core.(
-  bool.(bool, false, true),
+  bool.(true, false),
   effect.(attempt, diverge, fail),
   failure.(oom),
   mem.(alloc, ref),
@@ -10,10 +10,10 @@ let env.core.(
 )
 let env.std.(
   fs,
-  host.(argument, arguments, exit, failure, success, tool, warn),
+  host.(argument, arguments, command, exit, failure, success, tool, warn),
   list, process,
 )
-let env.(checkout, cli, clone, inventory, output, ownership)
+let env.(checkout, cli, inventory, output, ownership, review)
 let env.git.(arg, require, same)
 let env.inventory.(repository)
 
@@ -24,11 +24,13 @@ let usage : string := """
   wt current
   wt path TARGET
   wt [add] TARGET [START] [-b BRANCH] [--basedir DIR]
+  wt pr NUMBER|URL [-b BRANCH] [--help]
   wt clone-ignored TARGET DIRECTORY
   wt manage|unmanage|protect|unprotect TARGET
   wt plan [TARGET] [--into BRANCH] [--json]
   wt remove TARGET [--into BRANCH] [--apply]
   wt poi [--worktrees] [--apply] [--help]
+  wt --init fish
 
   Aliases: ls for list, new for add, tidy for plan, -d for remove.
   A target is a branch, directory name or path. A bare target opens or creates.
@@ -66,16 +68,56 @@ let run :
       output.write "wt 0.1.0";
       success
     )
-    | cli.plan    -> forward "lyren-wt-cleanup"
-    | cli.remove  -> forward "lyren-wt-cleanup"
+    | cli.plan    -> maintenance q
+    | cli.remove  -> maintenance q
+    | cli.review_remove -> maintenance (review.prepare q)
+    | cli.init          -> forward "lyren-wt-admin"
+    | cli.manage        -> forward "lyren-wt-admin"
+    | cli.unmanage      -> forward "lyren-wt-admin"
+    | cli.protect       -> forward "lyren-wt-admin"
+    | cli.unprotect     -> forward "lyren-wt-admin"
+    | cli.clone_ignored -> forward "lyren-wt-admin"
+    | cli.review_help -> (
+      output.write review.usage;
+      success
+    )
+    | cli.review -> (
+      let repo  := inventory.load ();
+      let ready := review.prepare q;
+      dispatch (inventory.refresh repo) ready;
+      success
+    )
     | _ -> (
       dispatch (inventory.load ()) q;
       success
     )
 
 let forward : ref string -> exit / io, process, async, alloc, fail oom, fail string :=
-  | helper -> (
-    let cmd := list.fold (| cmd word -> arg word cmd) (tool helper) (arguments ());
+  | helper ->
+    invoke (list.fold (| cmd word -> arg word cmd) (tool helper) (arguments ()))
+
+let cleanup_command : ref cli.request -> command :=
+  | q -> (
+    let action : string := match q.apply with
+      | true  -> "--apply"
+      | false -> "--dry-run";
+    tool "lyren-wt-cleanup"
+      |> arg action
+      |> arg (output.flag q.json)
+      |> arg q.target
+      |> arg q.into
+  )
+
+let maintenance : ref cli.request -> exit / io, process, async, fail string :=
+  | q -> (
+    cleanup_command q
+      |> arg q.expected
+      |> arg q.pull
+      |> invoke
+  )
+
+let invoke : command -> exit / io, process, async, fail string :=
+  | cmd -> (
     match process.run cmd with
       | ok 0  -> success
       | ok n  -> failure n
@@ -119,18 +161,4 @@ let mutate :
         | some _ -> fail "A matching worktree appeared before registration."
     )
     | cli.add   -> checkout.add repo q
-    | cli.clone_ignored -> clone.copy repo (inventory.find repo q.target) q.directory
-    | cli.manage        -> update repo q false true
-    | cli.unmanage      -> update repo q false false
-    | cli.protect       -> update repo q true  true
-    | cli.unprotect     -> update repo q true  false
-    | _                 -> fail "Unsupported operation."
-
-let update :
-  ref repository -> ref cli.request -> bool -> bool ->
-    () / fs.read, fs.write, io, alloc, fail oom, fail string :=
-  | repo q protection enable -> (
-    let t := inventory.find repo q.target;
-    ownership.set repo t protection enable;
-    output.write (output.row repo q.json t)
-  )
+    | _         -> fail "Unsupported operation."

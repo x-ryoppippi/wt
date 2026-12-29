@@ -127,12 +127,27 @@ let {pub} plan :
     let context := start q;
     let body    := match same q.target "" with
       | true  -> all repo context repo.trees ""
-      | false -> row repo context (inventory.find repo q.target);
+      | false -> row repo context (target repo q);
     output.rows q.json body
   )
 
 let eligible : ref review -> () / fail string :=
   | item -> require (same item.reasons "") "Refusing removal (${item.reasons})."
+
+let target :
+  ref {r} repository -> ref cli.request -> ref {r} tree / fs.read, fail string :=
+  | repo q -> (
+    let t := inventory.find repo q.target;
+    match same q.pull "" with
+      | true  -> ()
+      | false -> (
+        require (
+          same q.target t.branch ∧ same t.head q.expected
+        ) "The checkout differs from the pull request.";
+        ownership.check_pull repo t q.pull
+      );
+    t
+  )
 
 let remove :
   ref tree -> bool -> () / async, process, io, alloc, fail oom, fail string :=
@@ -189,9 +204,14 @@ let {pub} apply :
     () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
   | repo q -> (
     require q.apply "Removal requires --apply.";
-    let t       := inventory.find repo q.target;
-    let context := start q;
-    let item    := inspect repo t context;
+    checked repo (target repo q) (start q)
+  )
+
+let checked :
+  ref repository -> ref tree -> ref context ->
+    () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
+  | repo t context -> (
+    let item := inspect repo t context;
     eligible item;
     confirm repo t context item
   )
