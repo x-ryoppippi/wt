@@ -64,6 +64,7 @@ stdenvNoCC.mkDerivation {
   '';
   passthru.compiler = lyren;
   meta = {
+    inherit (lyren.meta) platforms;
     description = "Manage Git worktrees with explicit ownership and guarded removal";
     homepage = "https://github.com/x-ryoppippi/wt";
     license = lib.licenses.mit;
