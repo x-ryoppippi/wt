@@ -1,6 +1,6 @@
 # Developing wt
 
-Use Nix with flakes enabled. The flake pins the Lyren compiler, the test tools and the formatters. It supports Apple silicon on macOS and x86-64 Linux.
+Use Nix with flakes enabled. The package pins the Lyren compiler. The flake pins nixpkgs, the test tools and the formatters. It supports Apple silicon on macOS and x86-64 Linux.
 
 ```sh
 nix develop
@@ -21,7 +21,9 @@ With an existing nixpkgs package set, build `wt` from the root of this checkout 
 pkgs.callPackage ./package.nix { }
 ```
 
-[package.nix](package.nix) reads the Lyren archive URL and hash from [flake.lock](flake.lock) and calls Lyren’s own `package.nix` with your nixpkgs. The flake supplies the source directly, so input overrides also apply to the development shell and formatter. To reuse a compiler you already have, pass `{ lyren = myCompiler; }` as the second argument.
+The flake uses this same expression. [package.nix](package.nix) pins the Lyren source archive and calls the compiler’s own `package.nix` with your nixpkgs. The development shell and formatter use the same compiler as the CLI. To try a local checkout, pass `{ lyrenSrc = /path/to/lyren; }` as the second argument. You can also pass a built compiler with `{ lyren = myCompiler; }`.
+
+To update Lyren, replace the commit ID in the archive URL in `package.nix`. Run `nix-prefetch-url --unpack URL` with that URL, set `sha256` to the printed hash and run `nix flake check`.
 
 ## Checks
 

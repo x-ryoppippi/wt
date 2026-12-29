@@ -4,16 +4,10 @@
   runCommandCC,
   makeBinaryWrapper,
   callPackage,
-  lyrenSrc ?
-    let
-      inherit (builtins.fromJSON (builtins.readFile ./flake.lock)) nodes root;
-      input = nodes.${root}.inputs.lyren;
-      inherit (nodes.${input}.locked) url narHash;
-    in
-    builtins.fetchTarball {
-      inherit url;
-      sha256 = narHash;
-    },
+  lyrenSrc ? builtins.fetchTarball {
+    url = "https://github.com/ubugeeei-prod/lyren/archive/253c93bf5e5c297be982173f412870134d665a3b4a5ea77c7c8265fc58bde07e.tar.gz";
+    sha256 = "sha256-u5e6IrPCgky0bolejTSWrkxrFEmcrDgxLGiEn3BNS2Q=";
+  },
   lyren ? callPackage (lyrenSrc + "/package.nix") { },
   gitMinimal,
   coreutils,

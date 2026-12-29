@@ -34,21 +34,6 @@
         "type": "github"
       }
     },
-    "lyren": {
-      "inputs": {
-        "nixpkgs": "nixpkgs"
-      },
-      "locked": {
-        "lastModified": 1798517495,
-        "narHash": "sha256-u5e6IrPCgky0bolejTSWrkxrFEmcrDgxLGiEn3BNS2Q=",
-        "type": "tarball",
-        "url": "https://github.com/ubugeeei-prod/lyren/archive/253c93bf5e5c297be982173f412870134d665a3b4a5ea77c7c8265fc58bde07e.tar.gz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://github.com/ubugeeei-prod/lyren/archive/253c93bf5e5c297be982173f412870134d665a3b4a5ea77c7c8265fc58bde07e.tar.gz"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1798263493,
@@ -118,11 +103,7 @@
     "root": {
       "inputs": {
         "flake-parts": "flake-parts",
-        "lyren": "lyren",
-        "nixpkgs": [
-          "lyren",
-          "nixpkgs"
-        ],
+        "nixpkgs": "nixpkgs",
         "repo-hooks": "repo-hooks",
         "treefmt-nix": "treefmt-nix"
       }

@@ -1,9 +1,9 @@
-{ inputs, lib, ... }:
+{ lib, ... }:
 {
   perSystem =
     { pkgs, ... }:
     let
-      wt = pkgs.callPackage ../package.nix { lyrenSrc = inputs.lyren.outPath; };
+      wt = pkgs.callPackage ../package.nix { };
     in
     {
       packages = {
@@ -16,7 +16,6 @@
         program = lib.getExe wt;
         meta.description = wt.meta.description;
       };
-      checks.standalone = pkgs.callPackage ../package.nix { };
       checks.integration =
         pkgs.runCommand "wt-integration"
           {
