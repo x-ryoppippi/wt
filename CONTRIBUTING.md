@@ -30,7 +30,7 @@ To update Lyren, replace the commit ID in the archive URL in `package.nix`. Run 
 - `nix fmt` runs treefmt. It formats and lints Lyren, formats the macOS adapter with clang-format, runs Ruff on the test suite, checks Nix with deadnix, statix and nixfmt, checks spelling with typos, formats documentation and workflows with Oxfmt, and checks the workflows with actionlint and zizmor.
 - `just lint` runs the treefmt check in a Nix build so your files stay untouched.
 - `just test` builds the package and runs the integration tests in temporary Git repositories. The suite isolates Git configuration from your own repositories and uses a local GitHub CLI fixture for pull request checks.
-- `nix flake check` runs the formatting and lint checks, Gitleaks and the packaged integration tests. CI uses the same command on GitHub-hosted macOS and Linux runners.
+- `nix flake check` runs the formatting and lint checks, Gitleaks and the packaged integration tests. CI runs this command on Ubuntu. Run it locally on Apple silicon to exercise the macOS adapter and APFS cloning.
 
 ## Trying a change
 
