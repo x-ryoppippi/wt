@@ -22,7 +22,7 @@
       imports = [
         inputs.treefmt-nix.flakeModule
         inputs.repo-hooks.flakeModules.default
-        ./nix/package.nix
+        ./nix/packages.nix
         ./nix/treefmt.nix
         ./nix/development.nix
       ];

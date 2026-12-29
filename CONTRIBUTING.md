@@ -13,6 +13,16 @@ just check
 
 Entering the development shell installs repository-local Git hooks through [repo-hooks.nix](https://github.com/x-ryoppippi/repo-hooks.nix). The pre-commit hook formats staged files and checks them for secrets. The pre-push hook checks formatting and scans the Git history. You can also use direnv with the supplied `.envrc` after reviewing it.
 
+## Using the package definition
+
+The flake builds the CLI from [package.nix](package.nix). To use the same derivation in another Nix project, pass the Lyren compiler from the pinned input.
+
+```nix
+pkgs.callPackage ./package.nix {
+  lyren = inputs.lyren.packages.${pkgs.stdenv.buildPlatform.system}.lyren;
+}
+```
+
 ## Checks
 
 - `nix fmt` runs treefmt. It formats and lints Lyren, formats the macOS adapter with clang-format, runs Ruff on the test suite, checks Nix with deadnix, statix and nixfmt, checks spelling with typos, formats documentation and workflows with Oxfmt, and checks the workflows with actionlint and zizmor.
