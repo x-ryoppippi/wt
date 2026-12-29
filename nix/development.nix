@@ -7,7 +7,7 @@
       gitleaks = lib.getExe pkgs.gitleaks;
     in
     {
-      checks.gitleaks = pkgs.runCommand "worktree-gitleaks" { } ''
+      checks.gitleaks = pkgs.runCommand "wt-gitleaks" { } ''
         ${gitleaks} dir --redact --no-banner ${./..}
         touch "$out"
       '';

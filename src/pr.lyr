@@ -36,7 +36,7 @@ let parse : bool -> list string -> proof / fail string :=
 let find : ref branch -> ref string -> string / async, process, fail string :=
   | b mode -> (
     let reply :=
-      tool "lyren-worktree-lookup"
+      tool "lyren-wt-lookup"
         |> arg b.name
         |> arg b.head
         |> arg mode
@@ -54,7 +54,7 @@ let {pub} lookup :
       | true  -> "deep"
       | false -> "quick";
     match q.debug with
-      | true  -> warn "worktree poi: ${mode} scan for ${b.name} at ${b.head}"
+      | true  -> warn "wt poi: ${mode} scan for ${b.name} at ${b.head}"
       | false -> ();
     let line := find b mode;
     parse q.closed (text.parts "\t" (string.view line))

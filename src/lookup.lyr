@@ -104,7 +104,7 @@ let main : () -> exit / async, process, io, alloc, fail oom :=
     match result with
       | ok _    -> success
       | err why -> (
-        warn "worktree poi: ${why}";
+        warn "wt poi: ${why}";
         failure 1
       )
   )

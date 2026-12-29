@@ -1,4 +1,4 @@
-# Developing worktree
+# Developing wt
 
 Use Nix with flakes enabled. The flake pins the Lyren compiler, the test tools and the formatters. It supports Apple silicon on macOS and x86-64 Linux.
 
@@ -34,7 +34,7 @@ pkgs.callPackage ./package.nix {
 
 ```sh
 nix build
-./result/bin/worktree --help
+./result/bin/wt --help
 ```
 
 Use a disposable repository for experiments that change worktrees or branches. Add regression tests for both the allowed operation and the case where the command must leave the checkout and its branch intact. Keep test repositories, build results and local configuration out of commits.

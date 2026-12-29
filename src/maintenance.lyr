@@ -16,7 +16,7 @@ let main :
       run (cli.parse (arguments ()));
     match result with
       | err why -> (
-        warn "worktree: ${why}";
+        warn "wt: ${why}";
         failure 1
       )
       | ok _    -> success

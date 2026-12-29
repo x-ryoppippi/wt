@@ -13,7 +13,7 @@
 
 let
   isDarwin = stdenvNoCC.hostPlatform.isDarwin;
-  apfs = runCommandCC "worktree-apfs" { } ''
+  apfs = runCommandCC "wt-apfs" { } ''
     "$CC" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
       ${./native/apfs.c} -o "$out"
   '';
@@ -23,7 +23,7 @@ let
     findutils
   ]
   ++ lib.optional stdenvNoCC.hostPlatform.isLinux lsof;
-  executable = "worktree";
+  executable = "wt";
 in
 stdenvNoCC.mkDerivation {
   pname = executable;
@@ -37,9 +37,9 @@ stdenvNoCC.mkDerivation {
   buildPhase = ''
     runHook preBuild
     lyr build --dialect full main.lyr --out ${executable}
-    lyr build --dialect full maintenance.lyr --out lyren-worktree-cleanup
+    lyr build --dialect full maintenance.lyr --out lyren-wt-cleanup
     for helper in poi lookup inspect; do
-      lyr build --dialect full "$helper.lyr" --out "lyren-worktree-$helper"
+      lyr build --dialect full "$helper.lyr" --out "lyren-wt-$helper"
     done
     runHook postBuild
   '';
@@ -47,10 +47,10 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     install -Dm755 ${executable} "$out/bin/${executable}"
     for helper in cleanup poi lookup inspect; do
-      install -Dm755 "lyren-worktree-$helper" "$out/libexec/lyren-worktree-$helper"
+      install -Dm755 "lyren-wt-$helper" "$out/libexec/lyren-wt-$helper"
     done
     ${lib.optionalString isDarwin ''
-      install -Dm755 ${apfs} "$out/libexec/lyren-worktree-apfs"
+      install -Dm755 ${apfs} "$out/libexec/lyren-wt-apfs"
     ''}
     wrapProgram "$out/bin/${executable}" \
       --prefix PATH : "$out/libexec:${lib.makeBinPath tools}${lib.optionalString isDarwin ":/usr/sbin"}" \
@@ -59,7 +59,7 @@ stdenvNoCC.mkDerivation {
   '';
   meta = {
     description = "Manage Git worktrees with explicit ownership and guarded removal";
-    homepage = "https://github.com/x-ryoppippi/worktree";
+    homepage = "https://github.com/x-ryoppippi/wt";
     license = lib.licenses.mit;
     mainProgram = executable;
   };

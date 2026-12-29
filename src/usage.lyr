@@ -74,7 +74,7 @@ let exclusive : ref string -> option u64 / async, process :=
     let probe := with attempt string
       require (same (one (tool "uname")) "Darwin") "Not on macOS."
       let raw :=
-        tool "lyren-worktree-apfs"
+        tool "lyren-wt-apfs"
           |> arg "private-bytes"
           |> arg root
           |> one

@@ -13,7 +13,7 @@ CLI = Path(sys.argv.pop(1)).resolve(strict=True)
 
 class GitCase(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory(prefix="worktree tests ")
+        scratch = tempfile.TemporaryDirectory(prefix="wt tests ")
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
         self.repo = self.root / "example"
@@ -64,6 +64,26 @@ class GitCase(unittest.TestCase):
 
 
 class Worktrees(GitCase):
+    def test_standalone_command(self):
+        self.assertEqual(CLI.name, "wt")
+        self.assertFalse((CLI.parent / "git-wt").exists())
+        self.assertFalse((CLI.parent / "git-worktree").exists())
+        self.assertRegex(self.cli("--version"), r"^wt \d+\.\d+\.\d+$")
+        self.assertIn("wt path TARGET", self.cli("--help"))
+        self.assertIn("wt poi lock BRANCH", self.cli("poi", "--help"))
+
+    def test_diagnostics_use_the_installed_command(self):
+        for args, prefix in [
+            (("--invalid",), "wt:"),
+            (("remove", "missing"), "wt:"),
+            (("poi", "--invalid"), "wt poi:"),
+        ]:
+            with self.subTest(args=args):
+                result = self.invoke(CLI, *args, ok=False)
+                self.assertIn(prefix, result.stderr)
+                if args[0] == "poi":
+                    self.assertIn("wt poi --help", result.stderr)
+
     def test_discovery(self):
         other = self.external("topic", self.root / 'two "words" あ')
         rows = json.loads(self.cli("--json", cwd=other))

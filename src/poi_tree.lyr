@@ -43,7 +43,7 @@ let read_result : ref string -> ref string -> string / fail string :=
 let assess : ref tree -> ref ownership.status -> string / process, async, fail string :=
   | t state -> (
     let result :=
-      tool "lyren-worktree-inspect"
+      tool "lyren-wt-inspect"
         |> arg t.root
         |> arg state.admin
         |> arg t.branch

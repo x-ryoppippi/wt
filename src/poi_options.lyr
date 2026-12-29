@@ -89,14 +89,14 @@ let options : list string -> settings -> settings / fail string :=
           )
           | _                    -> fail "Expected --scan quick or --scan deep."
       )
-      | _        -> fail "Unknown poi option. See worktree poi --help."
+      | _        -> fail "Unknown poi option. See wt poi --help."
   )
 
 let {pub} usage : string := """
-  worktree poi [--dry-run | --apply] [--scan quick|deep] [--state merged|closed]
-               [--worktrees] [--debug] [--json]
-  worktree poi lock BRANCH...
-  worktree poi unlock BRANCH...
+  wt poi [--dry-run | --apply] [--scan quick|deep] [--state merged|closed]
+         [--worktrees] [--debug] [--json]
+  wt poi lock BRANCH...
+  wt poi unlock BRANCH...
 
   Preview local branches with a matching GitHub pull request.
   The defaults are --dry-run, --scan quick and --state merged.

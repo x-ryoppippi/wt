@@ -18,17 +18,17 @@ let env.git.(arg, require, same)
 let env.inventory.(repository)
 
 let usage : string := """
-  worktree 0.1.0
+  wt 0.1.0
 
-  worktree [list] [--json]
-  worktree current
-  worktree path TARGET
-  worktree [add] TARGET [START] [-b BRANCH] [--basedir DIR]
-  worktree clone-ignored TARGET DIRECTORY
-  worktree manage|unmanage|protect|unprotect TARGET
-  worktree plan [TARGET] [--into BRANCH] [--json]
-  worktree remove TARGET [--into BRANCH] [--apply]
-  worktree poi [--worktrees] [--apply] [--help]
+  wt [list] [--json]
+  wt current
+  wt path TARGET
+  wt [add] TARGET [START] [-b BRANCH] [--basedir DIR]
+  wt clone-ignored TARGET DIRECTORY
+  wt manage|unmanage|protect|unprotect TARGET
+  wt plan [TARGET] [--into BRANCH] [--json]
+  wt remove TARGET [--into BRANCH] [--apply]
+  wt poi [--worktrees] [--apply] [--help]
 
   Aliases: ls for list, new for add, tidy for plan, -d for remove.
   A target is a branch, directory name or path. A bare target opens or creates.
@@ -36,7 +36,7 @@ let usage : string := """
   --nocd prints a path, as usual. Use --json for machine-readable output.
   On APFS, clone an ignored top-level directory into a managed checkout.
   Removal is a dry run unless you pass --apply. The remove command keeps branches.
-  Only poi --apply can delete local branches. See worktree poi --help.
+  Only poi --apply can delete local branches. See wt poi --help.
   """
 
 let main :
@@ -44,11 +44,11 @@ let main :
   | () -> (
     let result := with attempt string
       match argument 0 with
-        | some "poi" -> forward "lyren-worktree-poi"
+        | some "poi" -> forward "lyren-wt-poi"
         | _          -> run (cli.parse (arguments ()));
     match result with
       | err why -> (
-        warn "worktree: ${why}";
+        warn "wt: ${why}";
         failure 1
       )
       | ok code -> code
@@ -63,11 +63,11 @@ let run :
       success
     )
     | cli.version -> (
-      output.write "worktree 0.1.0";
+      output.write "wt 0.1.0";
       success
     )
-    | cli.plan    -> forward "lyren-worktree-cleanup"
-    | cli.remove  -> forward "lyren-worktree-cleanup"
+    | cli.plan    -> forward "lyren-wt-cleanup"
+    | cli.remove  -> forward "lyren-wt-cleanup"
     | _ -> (
       dispatch (inventory.load ()) q;
       success
@@ -79,7 +79,7 @@ let forward : ref string -> exit / io, process, async, alloc, fail oom, fail str
     match process.run cmd with
       | ok 0  -> success
       | ok n  -> failure n
-      | err _ -> fail "Cannot start the worktree helper."
+      | err _ -> fail "Cannot start the wt helper."
   )
 
 let dispatch :

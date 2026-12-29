@@ -90,7 +90,7 @@ let clone_into :
   ref string -> ref string -> ref string -> () / process, async, fail string :=
   | source root name -> (
     let done :=
-      tool "lyren-worktree-apfs"
+      tool "lyren-wt-apfs"
         |> arg "clone"
         |> arg source
         |> arg root

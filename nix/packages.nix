@@ -4,20 +4,20 @@
     { pkgs, system, ... }:
     let
       compiler = inputs.lyren.packages.${system}.lyren;
-      worktree = pkgs.callPackage ../package.nix { lyren = compiler; };
+      wt = pkgs.callPackage ../package.nix { lyren = compiler; };
     in
     {
       packages = {
-        inherit compiler worktree;
-        default = worktree;
+        inherit compiler wt;
+        default = wt;
       };
       apps.default = {
         type = "app";
-        program = lib.getExe worktree;
-        meta.description = worktree.meta.description;
+        program = lib.getExe wt;
+        meta.description = wt.meta.description;
       };
       checks.integration =
-        pkgs.runCommand "worktree-integration"
+        pkgs.runCommand "wt-integration"
           {
             nativeBuildInputs = [
               pkgs.gitMinimal
@@ -26,7 +26,7 @@
             ];
           }
           ''
-            python3 -I ${../tests/integration.py} ${lib.getExe worktree}
+            python3 -I ${../tests/integration.py} ${lib.getExe wt}
             touch "$out"
           '';
     };

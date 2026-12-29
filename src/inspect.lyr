@@ -57,7 +57,7 @@ let main : () -> exit / async, process, io, fs.read, alloc, fail oom, diverge :=
     match result with
       | ok _    -> success
       | err why -> (
-        warn "worktree poi: ${why}";
+        warn "wt poi: ${why}";
         failure 1
       )
   )
