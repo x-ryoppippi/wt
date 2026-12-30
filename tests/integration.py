@@ -752,11 +752,63 @@ os.execvp("jq", ["jq", "-r", args[args.index("--jq") + 1], str(reply)])
         self.assertFalse(path.exists())
         self.assertEqual(self.git("rev-parse", "feature/demo"), self.tip)
 
+    def test_custom_pull_request_branch_is_selected_explicitly(self):
+        path = Path(self.cli("pr", "12", "-b", "review"))
+        self.git("merge", "--ff-only", self.tip)
+        self.cli("pr", "12", "-d", "--apply", ok=False)
+        self.assertTrue(path.is_dir())
+        preview = json.loads(self.cli("pr", "12", "-d", "-b", "review", "--json"))
+        self.assertEqual(preview[0]["path"], str(path))
+        self.assertTrue(preview[0]["eligible"])
+        self.cli("pr", "-b", "review", "12", "-d", "--apply")
+        self.assertFalse(path.exists())
+        self.assertEqual(self.git("rev-parse", "review"), self.tip)
+
+    def test_invalid_pull_record_protects_an_ordinary_removal(self):
+        path = Path(self.cli("pr", "12"))
+        self.git("merge", "--ff-only", self.tip)
+        admin = Path(self.git("rev-parse", "--absolute-git-dir", cwd=path))
+        marker = admin / "lyren-worktree.pr"
+        original = marker.read_bytes()
+        for invalid in (
+            b"unrelated data",
+            original.replace(b"#12", b"#0"),
+            original.replace(b"example/sample", b"invalid"),
+        ):
+            marker.write_bytes(invalid)
+            self.assertFalse(
+                json.loads(self.cli("plan", "feature/demo", "--json"))[0]["eligible"]
+            )
+            self.cli("remove", "feature/demo", "--apply", ok=False)
+            self.assertTrue(path.is_dir())
+
+    def test_pull_record_changed_during_status_prevents_removal(self):
+        path = Path(self.cli("pr", "12"))
+        self.git("merge", "--ff-only", self.tip)
+        admin = Path(self.git("rev-parse", "--absolute-git-dir", cwd=path))
+        marker = admin / "lyren-worktree.pr"
+        other = self.root / "replacement"
+        other.write_bytes(marker.read_bytes().replace(b"#12", b"#13"))
+        info = self.repo / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_text("tracked filter=checkpoint\n")
+        self.env.update(MARKER=str(marker), REPLACEMENT=str(other))
+        self.git(
+            "config", "filter.checkpoint.clean", 'cat "$REPLACEMENT" > "$MARKER"; cat'
+        )
+        os.utime(path / "tracked", (1600000000, 1600000000))
+        self.cli("pr", "12", "-d", "--apply", ok=False)
+        self.assertEqual(marker.read_bytes(), other.read_bytes())
+        self.assertTrue(path.is_dir())
+
     def test_no_ownership_by_branch_and_commit_alone(self):
         self.git("fetch", "origin", "refs/pull/12/head")
         self.git("merge", "--ff-only", self.tip)
         path = Path(self.cli("add", "feature/demo"))
         self.assertEqual(self.cli("pr", "12"), str(path))
+        preview = json.loads(self.cli("pr", "12", "-d", "--json"))[0]
+        self.assertFalse(preview["eligible"])
+        self.assertIn("different-pull-request", preview["reasons"])
         self.cli("pr", "12", "-d", "--apply", ok=False)
         self.assertTrue(path.is_dir())
 

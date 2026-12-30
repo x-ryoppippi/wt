@@ -205,8 +205,12 @@ let validate : request -> request / fail string :=
     require (
       cleaning ∨ ¬(q.dry_run ∨ q.explicit_base)
     ) "Use --dry-run or --into with plan or remove.";
+    let accepts_branch := match q.action with
+      | review_remove -> true
+      | _             -> adding;
     require (
-      adding ∨ (same q.start "" ∧ same q.branch "" ∧ same q.basedir "")
+      (adding ∨ (same q.start "" ∧ same q.basedir ""))
+        ∧ (accepts_branch ∨ same q.branch "")
     ) "Unexpected creation arguments.";
     (
       match q.action with

@@ -19,6 +19,7 @@ let context := (
   base_id : string,
   now     : u64,
   json    : bool,
+  pull    : string,
 )
 
 let review := (
@@ -31,14 +32,23 @@ let start : ref cli.request -> context / async, process, fail string :=
   | q -> (
     let now := usage.timestamp ();
     let id  := guards.base q.into;
-    context (into := "${q.into}", base_id := id, now := now, json := q.json)
+    context (
+      into    := "${q.into}",
+      base_id := id,
+      now     := now,
+      json    := q.json,
+      pull    := "${q.pull}"
+    )
   )
 
 let decision :
   ref repository -> ref tree -> ref context -> ref ownership.status ->
     ref usage.metrics -> string / async, process, fs.read, alloc, fail oom, diverge :=
   | repo t context state metrics -> (
-    let blocked := removal.protection repo t state context.into context.base_id;
+    let blocked :=
+      removal.protection repo t state context.into context.base_id |> removal.because (
+        ¬(same context.pull "" ∨ same context.pull state.pull)
+      ) "different-pull-request";
     match same blocked "" with
       | false -> blocked
       | true when ¬(usage.known metrics) -> "unknown-metrics"
@@ -138,14 +148,9 @@ let target :
   ref {r} repository -> ref cli.request -> ref {r} tree / fs.read, fail string :=
   | repo q -> (
     let t := inventory.find repo q.target;
-    match same q.pull "" with
-      | true  -> ()
-      | false -> (
-        require (
-          same q.target t.branch ∧ same t.head q.expected
-        ) "The checkout differs from the pull request.";
-        ownership.check_pull repo t q.pull
-      );
+    require (
+      same q.pull "" ∨ (same q.target t.branch ∧ same t.head q.expected)
+    ) "The checkout differs from the pull request.";
     t
   )
 
@@ -168,16 +173,18 @@ let recheck :
     require (
       same fresh.root t.root ∧ same fresh.branch t.branch ∧ same fresh.head t.head
     ) "The checkout has changed.";
-    verified repo fresh context previous.status.admin
+    verified repo fresh context previous.status
   )
 
 let verified :
-  ref repository -> ref tree -> ref context -> ref string ->
+  ref repository -> ref tree -> ref context -> ref ownership.status ->
     () / async, process, fs.read, io, alloc, fail oom, diverge, fail string :=
-  | repo fresh context admin -> (
+  | repo fresh context previous -> (
     let latest := inspect repo fresh context;
     eligible latest;
-    require (same latest.status.admin admin) "The worktree registration changed.";
+    require (
+      same latest.status.admin previous.admin ∧ same latest.status.pull previous.pull
+    ) "The worktree registration changed.";
     commit fresh context
   )
 

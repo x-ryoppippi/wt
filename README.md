@@ -56,16 +56,17 @@ wt tidy
 
 ```sh
 wt pr 123
-wt pr https://github.com/owner/repo/pull/123 -b review
 wt pr 123 -d
 wt pr 123 -d --apply
+wt pr https://github.com/owner/repo/pull/456 -b review
+wt pr 456 -d -b review
 ```
 
 `wt pr` reads pull request metadata from GitHub.com with `gh`, fetches `refs/pull/<number>/head` without modifying `FETCH_HEAD` or remote tracking branches, and verifies the fetched commit against the API response before creating a managed checkout.
 
 A bare number uses `origin` (or the sole configured remote). A pull request URL selects the matching GitHub remote. Fork pull requests and branches matching the default branch (`main`, `master` or the repository’s default branch) use `pr-<number>` unless you pass `-b`. Existing local branches and checkouts are never reset when they point at a different commit.
 
-`wt pr NUMBER|URL -d` previews removal of the checkout created for that pull request without contacting the remote Git server, and `--apply` removes the checkout while keeping the local branch. External or unrelated checkouts stay protected.
+`wt pr NUMBER|URL -d` asks the GitHub API for the current head and previews removal without fetching Git objects. If you opened the checkout with `-b`, supply the same branch name again. Add `--apply` to remove the checkout and keep its local branch. The registration must still identify the same pull request after the final status check. External or unrelated checkouts stay protected.
 
 ## Removing a worktree
 

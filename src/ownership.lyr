@@ -6,15 +6,17 @@ let env.core.(
   result.(err, ok, result),
   text.(str, string),
 )
-let env.std.(fs, fs.path, host.(missing), text)
+let env.std.(fs, fs.path, host.(missing), parse, text)
 let env.git.(line, require, same)
 let env.inventory.(repository, tree)
+let env.remotes
 
 let {pub} status := (
   admin     : string := "",
   managed   : bool   := false,
   protected : bool   := false,
   unknown   : bool   := false,
+  pull      : string := "",
 )
 
 let {pub} canonical : ref string -> string / fs.read, fail string :=
@@ -76,14 +78,28 @@ let {pub} record_pull :
     create "${admin}/lyren-worktree.pr" "${identity t admin}${id}\n"
   )
 
-let {pub} check_pull :
-  ref repository -> ref tree -> ref string -> () / fs.read, fail string :=
-  | repo t id -> (
-    let admin := directory repo t;
-    require (
-      matches "${admin}/lyren-worktree.pr" "${identity t admin}${id}\n"
-    ) "This checkout was not created for this pull request."
-  )
+let pull_id : ref string -> ref string -> string / fs.read, fail string :=
+  | file prefix -> match absent file with
+    | true  -> ""
+    | false -> (
+      let data := line (regular file);
+      match text.drop_start (string.view prefix) (string.view data) with
+        | some id -> (
+          check_id id;
+          "${id}"
+        )
+        | none    -> fail "The pull request registration has changed."
+    )
+
+let check_id : str -> () / fail string :=
+  | id -> match text.cut "#" id with
+    | some (slug, number) -> (
+      remotes.check_slug slug;
+      match parse.natural 2147483647 number with
+        | ok n when 0 < n -> ()
+        | _               -> fail "Invalid pull request number."
+    )
+    | none -> fail "Invalid pull request registration."
 
 let {pub} identity : ref tree -> ref string -> string :=
   | t admin -> "v1\u{0}${admin}\u{0}${t.root}\u{0}${t.branch}\u{0}"
@@ -104,9 +120,11 @@ let matches : ref string -> ref string -> bool / fs.read, fail string :=
 let checked : ref repository -> ref tree -> status / fs.read, fail string :=
   | repo t -> (
     let admin     := directory repo t;
-    let managed   := matches (marker admin) (identity t admin);
+    let prefix    := identity t admin;
+    let managed   := matches (marker admin) prefix;
     let protected := matches (shield admin) "protected\n";
-    status (admin := admin, managed := managed, protected := protected)
+    let pull      := pull_id "${admin}/lyren-worktree.pr" prefix;
+    status (admin := admin, managed := managed, protected := protected, pull := pull)
   )
 
 let {pub} inspect : ref repository -> ref tree -> status / fs.read :=

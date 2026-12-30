@@ -55,6 +55,12 @@ let slug : str -> string / fail string :=
     let full := match text.drop_end ".git" tail with
       | some name -> name
       | none      -> tail;
+    check_slug full;
+    "${full}"
+  )
+
+let {pub} check_slug : str -> () / fail string :=
+  | full -> (
     let (owner, repo) := match text.cut "/" full with
       | some pair -> pair
       | none      -> fail "Missing repository name.";
@@ -63,8 +69,7 @@ let slug : str -> string / fail string :=
     ) "Invalid remote name.";
     require (
       ¬(text.starts "." owner ∨ text.equal repo "." ∨ text.equal repo "..")
-    ) "Invalid repository path.";
-    "${full}"
+    ) "Invalid repository path."
   )
 
 let address : ref string -> bool -> string / process, async, fail string :=

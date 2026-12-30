@@ -199,7 +199,9 @@ let unchanged :
   | repo t previous -> (
     let current := ownership.inspect repo t;
     require (
-      current.managed ∧ same current.admin previous.admin
+      current.managed
+        ∧ same current.admin previous.admin
+        ∧ same current.pull previous.pull
     ) "Ownership changed during inspection.";
     match current.protected with
       | true  -> "protected"

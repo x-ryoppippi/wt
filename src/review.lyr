@@ -11,7 +11,7 @@ let env.git.(arg, require, same)
 
 let {pub} usage : string := """
   wt pr NUMBER|URL [-b BRANCH] [--basedir DIR] [--relative] [--nocd] [--json]
-  wt pr NUMBER|URL -d [--into BRANCH] [--apply] [--json]
+  wt pr NUMBER|URL -d [-b BRANCH] [--into BRANCH] [--apply] [--json]
 
   Open the pull request at its verified head. A number uses origin or the only remote.
   A GitHub.com URL selects a matching remote. Forks and default branches use pr-N.
